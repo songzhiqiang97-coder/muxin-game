@@ -1,6 +1,6 @@
-import { getRarityMeta } from '../core/rarity';
-import type { RarityId, RoleId, SkillTemplate } from '../core/types';
 import { getActiveBalanceConfig } from '../core/balance';
+import { getRarityMeta } from '../core/rarity';
+import type { RarityId, RoleId, SkillKind, SkillTargetType } from '../core/types';
 
 export interface RoleMeta {
   id: RoleId;
@@ -9,7 +9,6 @@ export interface RoleMeta {
   color: string;
   tagline: string;
   starterSkillId: string;
-  starterSummary: string;
 }
 
 export const ROLES: RoleMeta[] = [
@@ -18,27 +17,24 @@ export const ROLES: RoleMeta[] = [
     name: '战士',
     title: '遗迹剑士',
     color: '#e06d44',
-    tagline: '初始自带单体剑术，局内自由构筑盾甲铁壁、猛攻斩杀或双修流派',
+    tagline: '初始自带单体剑术，拥有 24 个专属主被动技能，前期运营攻防血，中后期成型盾甲/猛攻流',
     starterSkillId: 'w_slash',
-    starterSummary: '初始技能：【破阵斩】（单体剑术攻击）',
   },
   {
     id: 'mage',
     name: '法师',
     title: '奥术学者',
     color: '#4ea8ff',
-    tagline: '初始自带单体奥术，局内自由构筑冰霜控场、烈焰轰炸或冰火双修',
+    tagline: '初始自带穿透奥术，拥有 24 个专属主被动技能，自由构筑冰霜控场或烈焰高倍爆发',
     starterSkillId: 'm_arcane_bolt',
-    starterSummary: '初始技能：【奥术飞弹】（单体法术伤害）',
   },
   {
     id: 'cleric',
     name: '牧师',
     title: '神庙祭司',
     color: '#f5c973',
-    tagline: '初始自带单体治疗，局内自由构筑圣光护盾、剧毒蚀骨或医毒双修',
+    tagline: '初始自带单体治疗，拥有 24 个专属主被动技能，前期稳健续航，中后期成型圣光/剧毒流',
     starterSkillId: 'c_heal',
-    starterSummary: '初始技能：【圣光愈合】（单体生命治疗）',
   },
 ];
 
@@ -50,637 +46,480 @@ export function getRoleBaseStats(roleId: RoleId) {
   return getActiveBalanceConfig().roleStats[roleId];
 }
 
-/** Helper scaling factor combining skill rarity + skill level */
-export function skillPowerScale(level: number, rarity: RarityId): number {
-  const mult = getRarityMeta(rarity).powerMult;
-  return mult * (1 + (level - 1) * 0.28);
+export interface ActiveSkillEffect {
+  mode: 'single_dmg' | 'aoe_dmg' | 'cross_blast' | 'self_buff' | 'detonate_poison' | 'detonate_burn';
+  baseFlat?: number;
+  ratioScale?: number;
+  pierce?: 'none' | 'half' | 'full';
+  shieldFlat?: number;
+  defShieldBase?: number;
+  shieldDmgRatio?: number;
+  healFlat?: number;
+  lifestealPct?: number;
+  mpGain?: number;
+  selfHpCost?: number;
+  guard?: boolean;
+  sanctuary?: boolean;
+  iceBarrier?: boolean;
+  immortal?: boolean;
+  atkBuffBase?: number;
+  nextSpellBonusBase?: number;
+  freezeTurns?: number;
+  burnStacks?: number;
+  poisonStacks?: number;
+  armorBreakTurns?: number;
+  weakenTurns?: number;
+  delayCd?: number;
+  executeBonus?: number; // extra mult when target <= 50% HP
+  frozenDouble?: boolean; // extra mult when target is frozen
+  isHealOrShield?: boolean;
 }
 
-export const ALL_SKILLS: Record<string, SkillTemplate> = {
-  // =========================================================================
-  // 🔴 战士 WARRIOR (1 Starter + 6 Active + 6 Passive)
-  // =========================================================================
-  w_slash: {
-    id: 'w_slash',
-    roleId: 'warrior',
-    kind: 'active',
-    name: '破阵斩',
-    tag: '初始剑术',
-    icon: '⚔️',
-    cost: 2,
-    targetType: 'monster',
-    endsTurn: true,
-    isStarter: true,
-    description: (lv, r) => {
-      const bonus = Math.round(4 * skillPowerScale(lv, r));
-      const pct = Math.round((1.35 + (lv - 1) * 0.15) * 100);
-      return `单体剑术：对选定怪物造成（${pct}%攻击 + ${bonus}）点物理伤害。`;
-    },
-  },
-  w_raise_shield: {
-    id: 'w_raise_shield',
-    roleId: 'warrior',
-    kind: 'active',
-    name: '举盾坚守',
-    tag: '盾甲',
-    icon: '🛡️',
-    cost: 2,
-    targetType: 'none',
-    endsTurn: false,
-    description: (lv, r) => {
-      const sh = Math.round(12 * skillPowerScale(lv, r));
-      return `瞬发（不耗回合）：获得（${sh} + 护甲×2）点护盾，本轮受到伤害减半。`;
-    },
-  },
-  w_shield_bash: {
-    id: 'w_shield_bash',
-    roleId: 'warrior',
-    kind: 'active',
-    name: '盾牌猛击',
-    tag: '盾甲',
-    icon: '🔨',
-    cost: 3,
-    targetType: 'monster',
-    endsTurn: true,
-    description: (lv, r) => {
-      const bonus = Math.round(5 * skillPowerScale(lv, r));
-      return `单体控制：造成（攻击 + 护盾×0.9 + ${bonus}）伤害，并使目标攻击倒计时 +1。`;
-    },
-  },
-  w_heavy_cleave: {
-    id: 'w_heavy_cleave',
-    roleId: 'warrior',
-    kind: 'active',
-    name: '裂地重斩',
-    tag: '猛攻',
-    icon: '🪓',
-    cost: 2,
-    targetType: 'monster',
-    endsTurn: true,
-    description: (lv, r) => {
-      const bonus = Math.round(7 * skillPowerScale(lv, r));
-      return `爆发破甲：对单体造成（170%攻击 + ${bonus}）伤害，附加 2 轮破甲（受伤 +35%）。`;
-    },
-  },
-  w_blood_fury: {
-    id: 'w_blood_fury',
-    roleId: 'warrior',
-    kind: 'active',
-    name: '浴血狂袭',
-    tag: '猛攻',
-    icon: '💢',
-    cost: 2,
-    targetType: 'none',
-    endsTurn: false,
-    description: (lv, r) => {
-      const atkGain = Math.round(4 * skillPowerScale(lv, r));
-      return `瞬发（不耗回合）：消耗 5 点生命，3 轮内攻击 +${atkGain}，并回复 2 点魔力。`;
-    },
-  },
-  w_whirlwind: {
-    id: 'w_whirlwind',
-    roleId: 'warrior',
-    kind: 'active',
-    name: '旋风利刃',
-    tag: '猛攻',
-    icon: '🌀',
-    cost: 4,
-    targetType: 'none',
-    endsTurn: true,
-    minRarity: 'green',
-    description: (lv, r) => {
-      const bonus = Math.round(6 * skillPowerScale(lv, r));
-      return `全场横扫：对所有已显露怪物造成（115%攻击 + ${bonus}）点范围物理伤害。`;
-    },
-  },
-  w_execute: {
-    id: 'w_execute',
-    roleId: 'warrior',
-    kind: 'active',
-    name: '断罪处决',
-    tag: '猛攻',
-    icon: '🗡️',
-    cost: 3,
-    targetType: 'monster',
-    endsTurn: true,
-    minRarity: 'blue',
-    description: (lv, r) => {
-      const bonus = Math.round(10 * skillPowerScale(lv, r));
-      return `斩杀绝技：造成（160%攻击 + ${bonus}）伤害；目标生命低于 50% 时伤害翻倍！`;
-    },
-  },
+export interface PassiveSkillEffect {
+  hook:
+    | 'thorns'
+    | 'kill_chain'
+    | 'round_shield'
+    | 'kill_heal'
+    | 'low_hp_atk'
+    | 'floor_shield'
+    | 'flat_atk'
+    | 'flat_def'
+    | 'basic_shield'
+    | 'basic_splash'
+    | 'basic_armor_break'
+    | 'kill_xp'
+    | 'frost_shatter'
+    | 'ember_mana'
+    | 'spell_echo'
+    | 'flip_mp'
+    | 'chill_aura'
+    | 'basic_burn'
+    | 'skill_shield'
+    | 'basic_freeze'
+    | 'crit_chance'
+    | 'arcane_shell'
+    | 'heal_smite'
+    | 'flip_poison'
+    | 'basic_poison'
+    | 'round_heal'
+    | 'poison_spread'
+    | 'floor_grace'
+    | 'poison_weaken'
+    | 'kill_soul';
+  baseValue: number;
+}
 
-  // Warrior Passives
-  wp_thorns: {
-    id: 'wp_thorns',
-    roleId: 'warrior',
-    kind: 'passive',
-    name: '铁壁反震',
-    tag: '盾甲被动',
-    icon: '🦔',
-    cost: 0,
-    targetType: 'none',
-    endsTurn: false,
-    description: (lv, r) => {
-      const dmg = Math.round(4 * skillPowerScale(lv, r));
-      return `拥有护盾受击时，反弹（${dmg} + 护甲）点伤害给攻击者。`;
-    },
-  },
-  wp_kill_chain: {
-    id: 'wp_kill_chain',
-    roleId: 'warrior',
-    kind: 'passive',
-    name: '斩杀连动',
-    tag: '猛攻被动',
-    icon: '⚡',
-    cost: 0,
-    targetType: 'none',
-    endsTurn: false,
-    minRarity: 'green',
-    description: (lv, r) => {
-      const extraMp = Math.round(skillPowerScale(lv, r)) >= 2 ? 2 : 1;
-      return `击杀怪物时本次行动不触发怪物回合，震开周围 1 块石板并额外回 ${extraMp} 魔力！`;
-    },
-  },
-  wp_iron_skin: {
-    id: 'wp_iron_skin',
-    roleId: 'warrior',
-    kind: 'passive',
-    name: '钢铁之躯',
-    tag: '盾甲被动',
-    icon: '🧱',
-    cost: 0,
-    targetType: 'none',
-    endsTurn: false,
-    description: (lv, r) => {
-      const sh = Math.max(2, Math.round(2.5 * skillPowerScale(lv, r)));
-      return `每回合结束自动获得 +${sh} 点护盾。`;
-    },
-  },
-  wp_lifesteal: {
-    id: 'wp_lifesteal',
-    roleId: 'warrior',
-    kind: 'passive',
-    name: '嗜血战意',
-    tag: '猛攻被动',
-    icon: '🩸',
-    cost: 0,
-    targetType: 'none',
-    endsTurn: false,
-    description: (lv, r) => {
-      const heal = Math.round(4 * skillPowerScale(lv, r));
-      return `每次击杀怪物立刻回复 ${heal} 点生命值。`;
-    },
-  },
-  wp_berserk: {
-    id: 'wp_berserk',
-    roleId: 'warrior',
-    kind: 'passive',
-    name: '狂战血脉',
-    tag: '猛攻被动',
-    icon: '🔥',
-    cost: 0,
-    targetType: 'none',
-    endsTurn: false,
-    description: (lv, r) => {
-      const bonus = Math.round(3.5 * skillPowerScale(lv, r));
-      return `生命值低于 65% 时，常驻获得 +${bonus} 点额外攻击力。`;
-    },
-  },
-  wp_bulwark: {
-    id: 'wp_bulwark',
-    roleId: 'warrior',
-    kind: 'passive',
-    name: '磐石庇佑',
-    tag: '盾甲被动',
-    icon: '🏰',
-    cost: 0,
-    targetType: 'none',
-    endsTurn: false,
-    description: (lv, r) => {
-      const sh = Math.round(14 * skillPowerScale(lv, r));
-      return `每进入新楼层立刻获得 +${sh} 点开局护盾。`;
-    },
-  },
+export interface FullSkillTemplate {
+  id: string;
+  roleId: RoleId;
+  kind: SkillKind;
+  name: string;
+  tag: string;
+  icon: string;
+  cost: number;
+  targetType: SkillTargetType;
+  endsTurn: boolean;
+  isStarter?: boolean;
+  minRarity?: RarityId;
+  active?: ActiveSkillEffect;
+  passive?: PassiveSkillEffect;
+  description(rarity: RarityId): string;
+}
 
-  // =========================================================================
-  // 🔵 法师 MAGE (1 Starter + 6 Active + 6 Passive)
-  // =========================================================================
-  m_arcane_bolt: {
-    id: 'm_arcane_bolt',
-    roleId: 'mage',
-    kind: 'active',
-    name: '奥术飞弹',
-    tag: '初始法术',
-    icon: '✨',
-    cost: 2,
-    targetType: 'monster',
-    endsTurn: true,
-    isStarter: true,
-    description: (lv, r) => {
-      const dmg = Math.round(7 * skillPowerScale(lv, r));
-      return `单体法术：对选定怪物造成（攻击 + ${dmg}）点精准奥术伤害。`;
-    },
-  },
-  m_frostbolt: {
-    id: 'm_frostbolt',
-    roleId: 'mage',
-    kind: 'active',
-    name: '寒冰箭',
-    tag: '冰系',
-    icon: '❄️',
-    cost: 2,
-    targetType: 'monster',
-    endsTurn: true,
-    description: (lv, r) => {
-      const dmg = Math.round(5 * skillPowerScale(lv, r));
-      const turns = getRarityMeta(r).rank >= 4 ? 3 : 2;
-      return `单体强控：造成（攻击 + ${dmg}）冰伤并冰冻 ${turns} 回合（暂停攻击并解除封锁）。`;
-    },
-  },
-  m_frost_nova: {
-    id: 'm_frost_nova',
-    roleId: 'mage',
-    kind: 'active',
-    name: '霜环新星',
-    tag: '冰系',
-    icon: '🌨️',
-    cost: 4,
-    targetType: 'none',
-    endsTurn: true,
-    minRarity: 'green',
-    description: (lv, r) => {
-      const dmg = Math.round(6 * skillPowerScale(lv, r));
-      const turns = getRarityMeta(r).rank >= 3 ? 2 : 1;
-      return `全场控场：冻结所有已显露怪物 ${turns} 回合，并造成 ${dmg} 点范围冰伤。`;
-    },
-  },
-  m_fireball: {
-    id: 'm_fireball',
-    roleId: 'mage',
-    kind: 'active',
-    name: '爆裂火球',
-    tag: '火系',
-    icon: '🔥',
-    cost: 3,
-    targetType: 'any_tile',
-    endsTurn: true,
-    description: (lv, r) => {
-      const dmg = Math.round(8 * skillPowerScale(lv, r));
-      return `十字轰炸：对十字 5 格怪物造成（120%攻击 + ${dmg}）火伤并挂灼烧，同时炸开未翻石板！`;
-    },
-  },
-  m_flame_storm: {
-    id: 'm_flame_storm',
-    roleId: 'mage',
-    kind: 'active',
-    name: '烈焰风暴',
-    tag: '火系',
-    icon: '☄️',
-    cost: 4,
-    targetType: 'none',
-    endsTurn: true,
-    minRarity: 'green',
-    description: (lv, r) => {
-      const dmg = Math.round(7 * skillPowerScale(lv, r));
-      return `全场爆发：对所有已显露怪物造成（攻击 + ${dmg}）火伤，并叠加 2 层灼烧。`;
-    },
-  },
-  m_ice_barrier: {
-    id: 'm_ice_barrier',
-    roleId: 'mage',
-    kind: 'active',
-    name: '寒冰护体',
-    tag: '冰系',
-    icon: '🧊',
-    cost: 2,
-    targetType: 'none',
-    endsTurn: false,
-    description: (lv, r) => {
-      const sh = Math.round(12 * skillPowerScale(lv, r));
-      return `瞬发（不耗回合）：获得 +${sh} 点寒冰护盾，2 轮内反手冻结攻击你的怪物 1 回合！`;
-    },
-  },
-  m_mana_surge: {
-    id: 'm_mana_surge',
-    roleId: 'mage',
-    kind: 'active',
-    name: '奥术涌流',
-    tag: '奥术',
-    icon: '🔮',
-    cost: 1,
-    targetType: 'none',
-    endsTurn: false,
-    minRarity: 'blue',
-    description: (lv, r) => {
-      const bonus = Math.round(8 * skillPowerScale(lv, r));
-      return `瞬发（不耗回合）：回复 4 点魔力，且下一次释放伤害技能额外 +${bonus} 伤害！`;
-    },
-  },
+/**
+ * Rarity-tiered attack formula:
+ * - White / Green: flat base bonus (+ 1.0x ATK), emphasizing base stat economy early
+ * - Blue / Purple: base bonus + 1.4x ~ 1.75x ATK multiplier
+ * - Yellow / Red: massive 2.25x ~ 2.75x+ ATK multiplier!
+ */
+export function computeAtkFormula(
+  rarity: RarityId,
+  baseFlat: number,
+  ratioScale = 1.0
+): { ratio: number; flat: number; text: string } {
+  const rm = getRarityMeta(rarity);
+  const flat = Math.round(baseFlat * rm.flatBonus);
+  if (rm.rank <= 1) {
+    return { ratio: 1.0, flat, text: `攻击 + ${flat}` };
+  }
+  const ratio = Number((rm.atkRatio * ratioScale).toFixed(2));
+  return { ratio, flat, text: `${ratio}倍攻击 + ${flat}` };
+}
 
-  // Mage Passives
-  mp_frost_shatter: {
-    id: 'mp_frost_shatter',
-    roleId: 'mage',
+function makeActive(
+  id: string,
+  roleId: RoleId,
+  name: string,
+  tag: string,
+  icon: string,
+  cost: number,
+  targetType: SkillTargetType,
+  endsTurn: boolean,
+  active: ActiveSkillEffect,
+  descFn: (r: RarityId) => string,
+  extra?: { isStarter?: boolean; minRarity?: RarityId }
+): FullSkillTemplate {
+  return {
+    id,
+    roleId,
+    kind: 'active',
+    name,
+    tag,
+    icon,
+    cost,
+    targetType,
+    endsTurn,
+    active,
+    description: descFn,
+    isStarter: extra?.isStarter,
+    minRarity: extra?.minRarity,
+  };
+}
+
+function makePassive(
+  id: string,
+  roleId: RoleId,
+  name: string,
+  tag: string,
+  icon: string,
+  passive: PassiveSkillEffect,
+  descFn: (r: RarityId) => string,
+  minRarity?: RarityId
+): FullSkillTemplate {
+  return {
+    id,
+    roleId,
     kind: 'passive',
-    name: '碎冰增幅',
-    tag: '冰系被动',
-    icon: '💎',
+    name,
+    tag,
+    icon,
     cost: 0,
     targetType: 'none',
     endsTurn: false,
-    description: (lv, r) => {
-      const pct = Math.round(30 + 18 * skillPowerScale(lv, r));
-      return `攻击或施法命中已冻结怪物时，伤害额外提升 +${pct}%！`;
-    },
-  },
-  mp_ember_mana: {
-    id: 'mp_ember_mana',
-    roleId: 'mage',
-    kind: 'passive',
-    name: '余烬回收',
-    tag: '火系被动',
-    icon: '🕯️',
-    cost: 0,
-    targetType: 'none',
-    endsTurn: false,
-    description: (lv, r) => {
-      const bonus = Math.max(1, Math.round(1.5 * skillPowerScale(lv, r)));
-      return `灼烧每轮伤害额外 +${bonus}，且击杀灼烧中的怪物立刻回复 2 点魔力。`;
-    },
-  },
-  mp_spell_echo: {
-    id: 'mp_spell_echo',
-    roleId: 'mage',
-    kind: 'passive',
-    name: '法术共鸣',
-    tag: '奥术被动',
-    icon: '🌟',
-    cost: 0,
-    targetType: 'none',
-    endsTurn: false,
-    minRarity: 'green',
-    description: (lv, r) => {
-      const dmg = Math.round(5 * skillPowerScale(lv, r));
-      return `每次释放主动技能后，自动对随机 1 只怪物追加 ${dmg} 点奥术弹伤害。`;
-    },
-  },
-  mp_meditation: {
-    id: 'mp_meditation',
-    roleId: 'mage',
-    kind: 'passive',
-    name: '奥术冥想',
-    tag: '奥术被动',
-    icon: '📘',
-    cost: 0,
-    targetType: 'none',
-    endsTurn: false,
-    description: (lv, r) => {
-      const mp = getRarityMeta(r).rank >= 4 || lv >= 3 ? 2 : 1;
-      return `每次翻开新石板时，额外多回复 +${mp} 点魔力值。`;
-    },
-  },
-  mp_chill_aura: {
-    id: 'mp_chill_aura',
-    roleId: 'mage',
-    kind: 'passive',
-    name: '寒霜光环',
-    tag: '冰系被动',
-    icon: '🌬️',
-    cost: 0,
-    targetType: 'none',
-    endsTurn: false,
-    minRarity: 'blue',
-    description: () => `翻出的所有新怪物初始攻击倒计时额外 +1（让你稳占先手！）。`,
-  },
-  mp_pyromania: {
-    id: 'mp_pyromania',
-    roleId: 'mage',
-    kind: 'passive',
-    name: '炽焰引燃',
-    tag: '火系被动',
-    icon: '💥',
-    cost: 0,
-    targetType: 'none',
-    endsTurn: false,
-    description: (lv, r) => {
-      const stacks = Math.max(1, Math.round(skillPowerScale(lv, r)));
-      return `普通攻击也会给目标附加 ${stacks} 层灼烧（每轮结束持续掉血）。`;
-    },
-  },
+    passive,
+    description: descFn,
+    minRarity,
+  };
+}
+
+const SKILL_LIST: FullSkillTemplate[] = [
+  // =========================================================================
+  // 🔴 战士 WARRIOR — 12 Active + 12 Passive = 24 Distinct Skills
+  // =========================================================================
+  makeActive(
+    'w_slash', 'warrior', '破阵斩', '初始剑术', '⚔️', 2, 'monster', true,
+    { mode: 'single_dmg', baseFlat: 3, ratioScale: 1.0, pierce: 'none' },
+    (r) => `单体剑术：对目标造成（${computeAtkFormula(r, 3, 1.0).text}）物理伤害。`,
+    { isStarter: true }
+  ),
+  makeActive(
+    'w_raise_shield', 'warrior', '举盾坚守', '盾甲', '🛡️', 2, 'none', false,
+    { mode: 'self_buff', shieldFlat: 5, defShieldBase: 1, guard: true, isHealOrShield: true },
+    (r) => {
+      const rm = getRarityMeta(r);
+      const dm = rm.rank <= 1 ? 1 : rm.rank <= 3 ? 2 : 3;
+      return `瞬发（不耗回合）：获得（${Math.round(5 * rm.flatBonus)} + 防御×${dm}）护盾，本轮受伤害减半。`;
+    }
+  ),
+  makeActive(
+    'w_shield_bash', 'warrior', '盾牌猛击', '盾甲', '🔨', 3, 'monster', true,
+    { mode: 'single_dmg', baseFlat: 2, ratioScale: 0.9, shieldDmgRatio: 0.7, delayCd: 1, pierce: 'none' },
+    (r) => {
+      const rm = getRarityMeta(r);
+      const sr = rm.rank <= 1 ? 0.5 : rm.rank <= 3 ? 0.9 : 1.4;
+      return `单体控制：造成（攻击 + 护盾×${sr} + ${Math.round(2 * rm.flatBonus)}）伤害，并使目标倒计时 +1。`;
+    }
+  ),
+  makeActive(
+    'w_heavy_cleave', 'warrior', '裂地重斩', '猛攻', '🪓', 3, 'monster', true,
+    { mode: 'single_dmg', baseFlat: 4, ratioScale: 1.1, pierce: 'half', armorBreakTurns: 2 },
+    (r) => `破甲重击：穿透半数防御造成（${computeAtkFormula(r, 4, 1.1).text}）伤害，并破甲 2 轮。`
+  ),
+  makeActive(
+    'w_blood_fury', 'warrior', '浴血狂袭', '猛攻', '💢', 2, 'none', false,
+    { mode: 'self_buff', selfHpCost: 5, atkBuffBase: 2.5, mpGain: 2 },
+    (r) => `瞬发（耗5生命）：3 轮内攻击 +${Math.round(2.5 * getRarityMeta(r).utilityMult)}，并回复 2 魔力。`
+  ),
+  makeActive(
+    'w_whirlwind', 'warrior', '旋风利刃', '猛攻', '🌀', 4, 'none', true,
+    { mode: 'aoe_dmg', baseFlat: 3, ratioScale: 0.85, pierce: 'none' },
+    (r) => `全场横扫：对所有已显露怪物造成（${computeAtkFormula(r, 3, 0.85).text}）范围物理伤害。`
+  ),
+  makeActive(
+    'w_execute', 'warrior', '断罪处决', '猛攻', '🗡️', 3, 'monster', true,
+    { mode: 'single_dmg', baseFlat: 5, ratioScale: 1.15, pierce: 'half', executeBonus: 1.7 },
+    (r) => `斩杀绝技：造成（${computeAtkFormula(r, 5, 1.15).text}）穿透伤害；目标生命 ≤50% 时伤害 ×1.7！`,
+    { minRarity: 'blue' }
+  ),
+  makeActive(
+    'w_iron_wall', 'warrior', '钢铁壁垒', '盾甲', '🏰', 3, 'none', true,
+    { mode: 'aoe_dmg', baseFlat: 2, ratioScale: 0.5, shieldFlat: 7, defShieldBase: 1, weakenTurns: 2, isHealOrShield: true },
+    (r) => {
+      const rm = getRarityMeta(r);
+      return `铜墙铁壁：获得（${Math.round(7 * rm.flatBonus)} + 防御）护盾，并使全场怪物虚弱 2 轮（攻-35%）。`;
+    }
+  ),
+  makeActive(
+    'w_vampire_strike', 'warrior', '嗜血猛击', '猛攻', '🩸', 3, 'monster', true,
+    { mode: 'single_dmg', baseFlat: 3, ratioScale: 0.95, pierce: 'none', lifestealPct: 0.55 },
+    (r) => `吸血战技：造成（${computeAtkFormula(r, 3, 0.95).text}）伤害，并回复相当于伤害 55% 的生命。`
+  ),
+  makeActive(
+    'w_taunt_roar', 'warrior', '战吼威慑', '盾甲', '📣', 2, 'none', true,
+    { mode: 'aoe_dmg', baseFlat: 1, ratioScale: 0.4, weakenTurns: 2, delayCd: 1, shieldFlat: 3, isHealOrShield: true },
+    (r) => `全场压制：获得 +${Math.round(3 * getRarityMeta(r).flatBonus)} 护盾，全场怪物虚弱 2 轮且倒计时 +1。`
+  ),
+  makeActive(
+    'w_sunder_wave', 'warrior', '震地冲击', '猛攻', '💥', 3, 'any_tile', true,
+    { mode: 'cross_blast', baseFlat: 3, ratioScale: 0.9, pierce: 'half', armorBreakTurns: 2 },
+    (r) => `十字震裂：对十字 5 格怪物造成（${computeAtkFormula(r, 3, 0.9).text}）伤害并破甲，同时震开石板！`
+  ),
+  makeActive(
+    'w_titan_slam', 'warrior', '泰坦重锤', '盾甲', '⚒️', 4, 'monster', true,
+    { mode: 'single_dmg', baseFlat: 6, ratioScale: 1.25, pierce: 'full', delayCd: 2 },
+    (r) => `无视防御重击：造成（${computeAtkFormula(r, 6, 1.25).text}）真实伤害，并使目标倒计时 +2！`,
+    { minRarity: 'purple' }
+  ),
+
+  // Warrior 12 Passives
+  makePassive('wp_thorns', 'warrior', '铁壁反震', '盾甲被动', '🦔', { hook: 'thorns', baseValue: 2.5 },
+    (r) => `拥有护盾受击时，反弹（${Math.round(2.5 * getRarityMeta(r).utilityMult)} + 防御）无视护甲伤害。`),
+  makePassive('wp_kill_chain', 'warrior', '斩杀连动', '猛攻被动', '⚡', { hook: 'kill_chain', baseValue: 1 },
+    (r) => `击杀怪物时不触发怪物攻击回合，震开周围 1 块石板并回 +${getRarityMeta(r).rank >= 4 ? 2 : 1} 魔力！`, 'blue'),
+  makePassive('wp_iron_skin', 'warrior', '钢铁之躯', '盾甲被动', '🧱', { hook: 'round_shield', baseValue: 1.5 },
+    (r) => `每回合结束自动获得 +${Math.max(1, Math.round(1.5 * getRarityMeta(r).utilityMult))} 点护盾。`),
+  makePassive('wp_lifesteal', 'warrior', '嗜血战意', '猛攻被动', '🩸', { hook: 'kill_heal', baseValue: 2.2 },
+    (r) => `每次击杀怪物回复 +${Math.round(2.2 * getRarityMeta(r).utilityMult)} 点生命值。`),
+  makePassive('wp_berserk', 'warrior', '狂战血脉', '猛攻被动', '🔥', { hook: 'low_hp_atk', baseValue: 2.0 },
+    (r) => `生命低于 60% 时，常驻获得 +${Math.round(2.0 * getRarityMeta(r).utilityMult)} 点攻击力。`),
+  makePassive('wp_bulwark', 'warrior', '磐石庇佑', '盾甲被动', '🛡️', { hook: 'floor_shield', baseValue: 7 },
+    (r) => `每进入新楼层立刻获得 +${Math.round(7 * getRarityMeta(r).utilityMult)} 点护盾。`),
+  makePassive('wp_blade_mastery', 'warrior', '剑术修养', '基础被动', '🗡️', { hook: 'flat_atk', baseValue: 1.6 },
+    (r) => `常驻提升攻击力 +${Math.max(1, Math.round(1.6 * getRarityMeta(r).utilityMult))} 点。`),
+  makePassive('wp_heavy_armor', 'warrior', '重甲精通', '基础被动', '🦺', { hook: 'flat_def', baseValue: 1.0 },
+    (r) => `常驻提升防御力 +${Math.max(1, Math.round(1.0 * getRarityMeta(r).utilityMult))} 点。`),
+  makePassive('wp_shield_strike', 'warrior', '攻守兼备', '盾甲被动', '🔰', { hook: 'basic_shield', baseValue: 1.8 },
+    (r) => `每次普通攻击获得 +${Math.max(1, Math.round(1.8 * getRarityMeta(r).utilityMult))} 点护盾。`),
+  makePassive('wp_cleave_splash', 'warrior', '顺劈溅射', '猛攻被动', '🌪️', { hook: 'basic_splash', baseValue: 0.45 },
+    (r) => `普攻时顺带对另 1 只随机怪物造成 ${Math.min(100, Math.round(45 * getRarityMeta(r).utilityMult))}% 攻击的溅射伤害。`),
+  makePassive('wp_armor_crush', 'warrior', '碎甲重拳', '猛攻被动', '🥊', { hook: 'basic_armor_break', baseValue: 2 },
+    () => `普通攻击命中时，给目标附加 2 轮破甲（无视半数护甲且受伤 +30%）。`),
+  makePassive('wp_war_spoils', 'warrior', '战利品嗅觉', '运营被动', '💰', { hook: 'kill_xp', baseValue: 2.5 },
+    (r) => `每次击杀怪物额外获得 +${Math.round(2.5 * getRarityMeta(r).utilityMult)} 点探索经验（加速发育！）。`),
 
   // =========================================================================
-  // 🟡 牧师 CLERIC (1 Starter + 6 Active + 6 Passive)
+  // 🔵 法师 MAGE — 12 Active + 12 Passive = 24 Distinct Skills
   // =========================================================================
-  c_heal: {
-    id: 'c_heal',
-    roleId: 'cleric',
-    kind: 'active',
-    name: '圣光愈合',
-    tag: '初始治疗',
-    icon: '💚',
-    cost: 2,
-    targetType: 'none',
-    endsTurn: false,
-    isStarter: true,
-    description: (lv, r) => {
-      const heal = Math.round(14 * skillPowerScale(lv, r));
-      return `单体治疗（瞬发）：立刻回复 ${heal} 点生命值（联机可治疗指定队友）。`;
-    },
-  },
-  c_divine_aegis: {
-    id: 'c_divine_aegis',
-    roleId: 'cleric',
-    kind: 'active',
-    name: '神圣庇护',
-    tag: '医疗',
-    icon: '✨',
-    cost: 3,
-    targetType: 'none',
-    endsTurn: true,
-    description: (lv, r) => {
-      const sh = Math.round(15 * skillPowerScale(lv, r));
-      const dmg = Math.round(6 * skillPowerScale(lv, r));
-      return `护盾群伤：获得 +${sh} 护盾，圣光打击全场造成 ${dmg} 伤害，且本轮怪物伤害减半。`;
-    },
-  },
-  c_holy_smite: {
-    id: 'c_holy_smite',
-    roleId: 'cleric',
-    kind: 'active',
-    name: '圣光裁决',
-    tag: '医疗',
-    icon: '☀️',
-    cost: 2,
-    targetType: 'monster',
-    endsTurn: true,
-    description: (lv, r) => {
-      const dmg = Math.round(7 * skillPowerScale(lv, r));
-      const heal = Math.round(5 * skillPowerScale(lv, r));
-      return `惩戒续航：对单体造成（攻击 + ${dmg}）圣光伤害，并回复 ${heal} 点生命。`;
-    },
-  },
-  c_venom_curse: {
-    id: 'c_venom_curse',
-    roleId: 'cleric',
-    kind: 'active',
-    name: '毒藤诅咒',
-    tag: '毒系',
-    icon: '☠️',
-    cost: 2,
-    targetType: 'monster',
-    endsTurn: true,
-    description: (lv, r) => {
-      const stacks = Math.round(4 * skillPowerScale(lv, r));
-      return `毒控单体：施加 ${stacks} 层中毒、虚弱 2 轮（攻 -35%），并使倒计时 +1。`;
-    },
-  },
-  c_plague_spread: {
-    id: 'c_plague_spread',
-    roleId: 'cleric',
-    kind: 'active',
-    name: '瘟疫扩散',
-    tag: '毒系',
-    icon: '🧪',
-    cost: 3,
-    targetType: 'none',
-    endsTurn: true,
-    minRarity: 'green',
-    description: (lv, r) => {
-      const stacks = Math.round(3 * skillPowerScale(lv, r));
-      return `全体叠毒：给全场已显露怪物施加 ${stacks} 层中毒，并立刻结算一次全场毒伤！`;
-    },
-  },
-  c_toxic_detonate: {
-    id: 'c_toxic_detonate',
-    roleId: 'cleric',
-    kind: 'active',
-    name: '剧毒引爆',
-    tag: '毒系',
-    icon: '💣',
-    cost: 3,
-    targetType: 'monster',
-    endsTurn: true,
-    minRarity: 'blue',
-    description: (lv, r) => {
-      const mult = (2.2 + 0.4 * skillPowerScale(lv, r)).toFixed(1);
-      return `剧毒爆发：引爆目标身上全部中毒层数，立刻造成（中毒层数 × ${mult} + 攻击）点爆发伤害！`;
-    },
-  },
-  c_immortal_vow: {
-    id: 'c_immortal_vow',
-    roleId: 'cleric',
-    kind: 'active',
-    name: '不朽圣契',
-    tag: '医疗',
-    icon: '🕊️',
-    cost: 4,
-    targetType: 'none',
-    endsTurn: false,
-    minRarity: 'purple',
-    description: (lv, r) => {
-      const sh = Math.round(22 * skillPowerScale(lv, r));
-      return `瞬发（不耗回合）：获得 +${sh} 护盾，并附加一次免死圣契（抵挡致命伤回血至 30%）。`;
-    },
-  },
+  makeActive(
+    'm_arcane_bolt', 'mage', '奥术飞弹', '初始法术', '✨', 2, 'monster', true,
+    { mode: 'single_dmg', baseFlat: 4, ratioScale: 1.0, pierce: 'half' },
+    (r) => `单体法术（穿透50%防御）：造成（${computeAtkFormula(r, 4, 1.0).text}）奥术伤害。`,
+    { isStarter: true }
+  ),
+  makeActive(
+    'm_frostbolt', 'mage', '寒冰箭', '冰系', '❄️', 2, 'monster', true,
+    { mode: 'single_dmg', baseFlat: 2, ratioScale: 0.85, pierce: 'half', freezeTurns: 2 },
+    (r) => `冰霜控制：造成（${computeAtkFormula(r, 2, 0.85).text}）穿透冰伤并冰冻 ${getRarityMeta(r).rank >= 4 ? 3 : 2} 回合。`
+  ),
+  makeActive(
+    'm_frost_nova', 'mage', '霜环新星', '冰系', '🌨️', 4, 'none', true,
+    { mode: 'aoe_dmg', baseFlat: 3, ratioScale: 0.65, pierce: 'half', freezeTurns: 1 },
+    (r) => `全场冰冻：冻结全部已显露怪物 ${getRarityMeta(r).rank >= 3 ? 2 : 1} 回合，并造成（${computeAtkFormula(r, 3, 0.65).text}）冰伤。`
+  ),
+  makeActive(
+    'm_fireball', 'mage', '爆裂火球', '火系', '🔥', 3, 'any_tile', true,
+    { mode: 'cross_blast', baseFlat: 4, ratioScale: 1.05, pierce: 'half', burnStacks: 2 },
+    (r) => `十字轰炸：对十字 5 格怪物造成（${computeAtkFormula(r, 4, 1.05).text}）火伤并挂灼烧，同时炸开石板！`
+  ),
+  makeActive(
+    'm_flame_storm', 'mage', '烈焰风暴', '火系', '☄️', 4, 'none', true,
+    { mode: 'aoe_dmg', baseFlat: 4, ratioScale: 0.9, pierce: 'half', burnStacks: 2 },
+    (r) => `全场烈焰：对所有已显露怪物造成（${computeAtkFormula(r, 4, 0.9).text}）穿透火伤并挂 2 层灼烧。`
+  ),
+  makeActive(
+    'm_ice_barrier', 'mage', '寒冰护体', '冰系', '🧊', 2, 'none', false,
+    { mode: 'self_buff', shieldFlat: 6, iceBarrier: true, isHealOrShield: true },
+    (r) => `瞬发（不耗回合）：获得 +${Math.round(6 * getRarityMeta(r).flatBonus)} 护盾，2 轮内反手冻结攻击者 1 回合！`
+  ),
+  makeActive(
+    'm_mana_surge', 'mage', '奥术涌流', '奥术', '🔮', 1, 'none', false,
+    { mode: 'self_buff', mpGain: 4, nextSpellBonusBase: 5 },
+    (r) => `瞬发（不耗回合）：回复 4 魔力，下一次释放伤害技能额外 +${Math.round(5 * getRarityMeta(r).flatBonus)} 伤害！`,
+    { minRarity: 'blue' }
+  ),
+  makeActive(
+    'm_pyroblast', 'mage', '炎爆术', '火系', '🌋', 4, 'monster', true,
+    { mode: 'single_dmg', baseFlat: 7, ratioScale: 1.3, pierce: 'half', burnStacks: 3 },
+    (r) => `超高倍单体核爆：造成（${computeAtkFormula(r, 7, 1.3).text}）穿透火伤并附加 3 层灼烧！`,
+    { minRarity: 'blue' }
+  ),
+  makeActive(
+    'm_blizzard_lance', 'mage', '极冰长枪', '冰系', '🔱', 3, 'monster', true,
+    { mode: 'single_dmg', baseFlat: 4, ratioScale: 1.05, pierce: 'full', frozenDouble: true },
+    (r) => `碎冰必杀（无视防御）：造成（${computeAtkFormula(r, 4, 1.05).text}）冰伤，目标已冰冻时伤害翻倍！`
+  ),
+  makeActive(
+    'm_ignite_burst', 'mage', '燃烬引爆', '火系', '💣', 3, 'monster', true,
+    { mode: 'detonate_burn', baseFlat: 3, pierce: 'full' },
+    (r) => {
+      const m = Number((2.2 + 0.65 * getRarityMeta(r).utilityMult).toFixed(1));
+      return `灼烧引爆（无视防御）：引爆目标全部灼烧层数，造成（层数 × ${m} + 攻击）爆发伤害！`;
+    }
+  ),
+  makeActive(
+    'm_arcane_shield', 'mage', '奥术护壁', '奥术', '🔷', 2, 'none', false,
+    { mode: 'self_buff', shieldFlat: 5, mpGain: 2, isHealOrShield: true },
+    (r) => `瞬发（不耗回合）：获得 +${Math.round(5 * getRarityMeta(r).flatBonus)} 护盾并回复 2 点魔力。`
+  ),
+  makeActive(
+    'm_chain_lightning', 'mage', '连锁闪电', '奥术', '⚡', 4, 'none', true,
+    { mode: 'aoe_dmg', baseFlat: 5, ratioScale: 1.0, pierce: 'full', delayCd: 1 },
+    (r) => `全体雷罚（无视防御）：对所有怪物造成（${computeAtkFormula(r, 5, 1.0).text}）雷伤并倒计时 +1！`,
+    { minRarity: 'purple' }
+  ),
 
-  // Cleric Passives
-  cp_holy_smite: {
-    id: 'cp_holy_smite',
-    roleId: 'cleric',
-    kind: 'passive',
-    name: '圣光护佑',
-    tag: '医疗被动',
-    icon: '🌟',
-    cost: 0,
-    targetType: 'none',
-    endsTurn: false,
-    description: (lv, r) => {
-      const dmg = Math.round(5 * skillPowerScale(lv, r));
-      return `每次释放治疗或护盾技能，对随机 1 只怪物降下 ${dmg} 点圣光惩戒。`;
-    },
-  },
-  cp_flip_poison: {
-    id: 'cp_flip_poison',
-    roleId: 'cleric',
-    kind: 'passive',
-    name: '蚀骨翻板',
-    tag: '毒系被动',
-    icon: '🌿',
-    cost: 0,
-    targetType: 'none',
-    endsTurn: false,
-    description: (lv, r) => {
-      const bonus = Math.max(0, Math.round((skillPowerScale(lv, r) - 1) * 2));
-      return `每翻开一块新石板，全场中毒怪物立刻结算一次毒伤${bonus > 0 ? `（额外 +${bonus}）` : ''}！`;
-    },
-  },
-  cp_toxic_touch: {
-    id: 'cp_toxic_touch',
-    roleId: 'cleric',
-    kind: 'passive',
-    name: '剧毒之触',
-    tag: '毒系被动',
-    icon: '🐍',
-    cost: 0,
-    targetType: 'none',
-    endsTurn: false,
-    description: (lv, r) => {
-      const stacks = Math.max(1, Math.round(1.5 * skillPowerScale(lv, r)));
-      return `普通攻击命中怪物时，自动附加 ${stacks} 层中毒。`;
-    },
-  },
-  cp_blessed_vitality: {
-    id: 'cp_blessed_vitality',
-    roleId: 'cleric',
-    kind: 'passive',
-    name: '祝福生机',
-    tag: '医疗被动',
-    icon: '🍀',
-    cost: 0,
-    targetType: 'none',
-    endsTurn: false,
-    description: (lv, r) => {
-      const heal = Math.max(2, Math.round(2.5 * skillPowerScale(lv, r)));
-      return `每回合结束自动回复 +${heal} 点生命值。`;
-    },
-  },
-  cp_venom_spread: {
-    id: 'cp_venom_spread',
-    roleId: 'cleric',
-    kind: 'passive',
-    name: '瘟疫传染',
-    tag: '毒系被动',
-    icon: '🦠',
-    cost: 0,
-    targetType: 'none',
-    endsTurn: false,
-    minRarity: 'green',
-    description: () => `中毒的怪物死亡时，将其身上的全部中毒层数传染给另一只随机怪物！`,
-  },
-  cp_guardian_grace: {
-    id: 'cp_guardian_grace',
-    roleId: 'cleric',
-    kind: 'passive',
-    name: '圣盾恩典',
-    tag: '医疗被动',
-    icon: '🔔',
-    cost: 0,
-    targetType: 'none',
-    endsTurn: false,
-    description: (lv, r) => {
-      const sh = Math.round(12 * skillPowerScale(lv, r));
-      return `每进入新楼层获得 +${sh} 点圣盾并额外回复 2 点魔力。`;
-    },
-  },
-};
+  // Mage 12 Passives
+  makePassive('mp_frost_shatter', 'mage', '碎冰增幅', '冰系被动', '💎', { hook: 'frost_shatter', baseValue: 24 },
+    (r) => `命中已冰冻怪物时，伤害额外提升 +${Math.round(24 * getRarityMeta(r).utilityMult)}%！`),
+  makePassive('mp_ember_mana', 'mage', '余烬回收', '火系被动', '🕯️', { hook: 'ember_mana', baseValue: 1.2 },
+    (r) => `灼烧每轮伤害 +${Math.max(1, Math.round(1.2 * getRarityMeta(r).utilityMult))}，击杀灼烧怪回复 +2 魔力。`),
+  makePassive('mp_spell_echo', 'mage', '法术共鸣', '奥术被动', '🌟', { hook: 'spell_echo', baseValue: 3.0 },
+    (r) => `每次释放主动技能后，对随机 1 只怪物追加 ${Math.round(3.0 * getRarityMeta(r).utilityMult)} 点穿透伤害。`),
+  makePassive('mp_meditation', 'mage', '奥术冥想', '奥术被动', '📘', { hook: 'flip_mp', baseValue: 1 },
+    (r) => `每次翻开新石板额外多回复 +${getRarityMeta(r).rank >= 4 ? 2 : 1} 点魔力值。`),
+  makePassive('mp_chill_aura', 'mage', '寒霜光环', '冰系被动', '🌬️', { hook: 'chill_aura', baseValue: 1 },
+    () => `翻出的所有新怪物初始攻击倒计时额外 +1（稳占先手！）。`, 'blue'),
+  makePassive('mp_pyromania', 'mage', '炽焰引燃', '火系被动', '🔥', { hook: 'basic_burn', baseValue: 0.9 },
+    (r) => `普通攻击命中时，给目标附加 ${Math.max(1, Math.round(0.9 * getRarityMeta(r).utilityMult))} 层灼烧。`),
+  makePassive('mp_arcane_focus', 'mage', '奥术专注', '基础被动', '🪄', { hook: 'flat_atk', baseValue: 1.6 },
+    (r) => `常驻提升攻击/法强 +${Math.max(1, Math.round(1.6 * getRarityMeta(r).utilityMult))} 点。`),
+  makePassive('mp_mana_shield', 'mage', '魔力护膜', '奥术被动', '🫧', { hook: 'skill_shield', baseValue: 2.5 },
+    (r) => `每次释放主动技能自动获得 +${Math.round(2.5 * getRarityMeta(r).utilityMult)} 点护盾。`),
+  makePassive('mp_frost_touch', 'mage', '霜冻之触', '冰系被动', '🧤', { hook: 'basic_freeze', baseValue: 22 },
+    (r) => `普通攻击有 ${Math.min(75, Math.round(22 * getRarityMeta(r).utilityMult))}% 概率直接冰冻目标 1 回合。`),
+  makePassive('mp_wisdom_scroll', 'mage', '博学秘典', '运营被动', '📜', { hook: 'kill_xp', baseValue: 2.5 },
+    (r) => `每次击杀怪物额外获得 +${Math.round(2.5 * getRarityMeta(r).utilityMult)} 点探索经验。`),
+  makePassive('mp_elemental_crit', 'mage', '元素暴击', '火系被动', '🎯', { hook: 'crit_chance', baseValue: 14 },
+    (r) => `普攻与技能获得 ${Math.min(65, Math.round(14 * getRarityMeta(r).utilityMult))}% 暴击率（暴击造成 1.6 倍伤害）。`),
+  makePassive('mp_arcane_shell', 'mage', '秘法护体', '基础被动', '🛡️', { hook: 'arcane_shell', baseValue: 1.0 },
+    (r) => `常驻防御 +${Math.max(1, Math.round(1.0 * getRarityMeta(r).utilityMult))}，且进层额外回 2 魔力。`),
 
-export function getSkillTemplate(skillId: string): SkillTemplate {
+  // =========================================================================
+  // 🟡 牧师 CLERIC — 12 Active + 12 Passive = 24 Distinct Skills
+  // =========================================================================
+  makeActive(
+    'c_heal', 'cleric', '圣光愈合', '初始治疗', '💚', 3, 'none', false,
+    { mode: 'self_buff', healFlat: 8, isHealOrShield: true },
+    (r) => `单体治疗（瞬发）：立刻回复 ${Math.round(8 * getRarityMeta(r).flatBonus)} 点生命值。`,
+    { isStarter: true }
+  ),
+  makeActive(
+    'c_divine_aegis', 'cleric', '神圣庇护', '医疗', '✨', 3, 'none', true,
+    { mode: 'aoe_dmg', baseFlat: 3, ratioScale: 0.6, pierce: 'full', shieldFlat: 7, sanctuary: true, isHealOrShield: true },
+    (r) => {
+      const rm = getRarityMeta(r);
+      return `护盾群伤：获得 +${Math.round(7 * rm.flatBonus)} 护盾，全场造成 ${Math.round(3 * rm.flatBonus)} 穿透圣伤，本轮怪伤减半。`;
+    }
+  ),
+  makeActive(
+    'c_holy_smite', 'cleric', '圣光裁决', '医疗', '☀️', 2, 'monster', true,
+    { mode: 'single_dmg', baseFlat: 3, ratioScale: 0.95, pierce: 'half', healFlat: 3, isHealOrShield: true },
+    (r) => `惩戒续航：造成（${computeAtkFormula(r, 3, 0.95).text}）穿透圣伤，并回复 ${Math.round(3 * getRarityMeta(r).flatBonus)} 生命。`
+  ),
+  makeActive(
+    'c_venom_curse', 'cleric', '毒藤诅咒', '毒系', '☠️', 2, 'monster', true,
+    { mode: 'single_dmg', baseFlat: 1, ratioScale: 0.5, pierce: 'full', poisonStacks: 2.5, weakenTurns: 2, delayCd: 1 },
+    (r) => `毒控单体：施加 ${Math.round(2.5 * getRarityMeta(r).flatBonus)} 层中毒（无视防御）、虚弱 2 轮且倒计时 +1。`
+  ),
+  makeActive(
+    'c_plague_spread', 'cleric', '瘟疫扩散', '毒系', '🧪', 3, 'none', true,
+    { mode: 'aoe_dmg', baseFlat: 1, ratioScale: 0.3, pierce: 'full', poisonStacks: 2.0 },
+    (r) => `全体叠毒：给全场已显露怪物施加 ${Math.round(2.0 * getRarityMeta(r).flatBonus)} 层中毒并立刻结算一次毒伤！`
+  ),
+  makeActive(
+    'c_toxic_detonate', 'cleric', '剧毒引爆', '毒系', '💣', 3, 'monster', true,
+    { mode: 'detonate_poison', baseFlat: 2, pierce: 'full' },
+    (r) => {
+      const m = Number((1.7 + 0.55 * getRarityMeta(r).utilityMult).toFixed(1));
+      return `剧毒爆发（无视防御）：引爆目标全部中毒层数，造成（层数 × ${m} + 攻击）爆发伤害！`;
+    },
+    { minRarity: 'blue' }
+  ),
+  makeActive(
+    'c_immortal_vow', 'cleric', '不朽圣契', '医疗', '🕊️', 4, 'none', false,
+    { mode: 'self_buff', shieldFlat: 10, immortal: true, isHealOrShield: true },
+    (r) => `瞬发（不耗回合）：获得 +${Math.round(10 * getRarityMeta(r).flatBonus)} 护盾并附加一次免死圣契！`,
+    { minRarity: 'purple' }
+  ),
+  makeActive(
+    'c_holy_beam', 'cleric', '审判圣柱', '医疗', '🌩️', 3, 'monster', true,
+    { mode: 'single_dmg', baseFlat: 6, ratioScale: 1.2, pierce: 'full' },
+    (r) => `高倍神圣打击（无视防御）：对单体造成（${computeAtkFormula(r, 6, 1.2).text}）穿透圣光伤害！`,
+    { minRarity: 'blue' }
+  ),
+  makeActive(
+    'c_venom_bomb', 'cleric', '毒雾爆弹', '毒系', '🫧', 3, 'any_tile', true,
+    { mode: 'cross_blast', baseFlat: 2, ratioScale: 0.65, pierce: 'full', poisonStacks: 2.2 },
+    (r) => `十字毒爆：炸开十字 5 格石板，对范围内怪物造成伤害并叠加 ${Math.round(2.2 * getRarityMeta(r).flatBonus)} 层中毒！`
+  ),
+  makeActive(
+    'c_blessed_shield', 'cleric', '祝福圣盾', '医疗', '🛡️', 2, 'none', false,
+    { mode: 'self_buff', shieldFlat: 5, healFlat: 4, isHealOrShield: true },
+    (r) => {
+      const rm = getRarityMeta(r);
+      return `瞬发（不耗回合）：获得 +${Math.round(5 * rm.flatBonus)} 护盾并回复 ${Math.round(4 * rm.flatBonus)} 生命。`;
+    }
+  ),
+  makeActive(
+    'c_soul_drain', 'cleric', '蚀魂吸取', '毒系', '🟣', 3, 'monster', true,
+    { mode: 'single_dmg', baseFlat: 4, ratioScale: 0.95, pierce: 'full', lifestealPct: 0.75, poisonStacks: 1.5 },
+    (r) => `吸血毒咒（无视防御）：造成（${computeAtkFormula(r, 4, 0.95).text}）伤害，回复 75% 生命并挂毒。`
+  ),
+  makeActive(
+    'c_radiant_wrath', 'cleric', '圣域天罚', '医疗', '👑', 4, 'none', true,
+    { mode: 'aoe_dmg', baseFlat: 5, ratioScale: 1.05, pierce: 'full', healFlat: 6, isHealOrShield: true },
+    (r) => `终极神罚（无视防御）：全场造成（${computeAtkFormula(r, 5, 1.05).text}）圣光伤害并回复 ${Math.round(6 * getRarityMeta(r).flatBonus)} 生命！`,
+    { minRarity: 'purple' }
+  ),
+
+  // Cleric 12 Passives
+  makePassive('cp_holy_smite', 'cleric', '圣光护佑', '医疗被动', '🌟', { hook: 'heal_smite', baseValue: 3.5 },
+    (r) => `释放治疗/护盾技能时，对随机 1 只怪物降下 ${Math.round(3.5 * getRarityMeta(r).utilityMult)} 点穿透圣伤。`),
+  makePassive('cp_flip_poison', 'cleric', '蚀骨翻板', '毒系被动', '🌿', { hook: 'flip_poison', baseValue: 1.2 },
+    (r) => `每翻开一块新石板，全场中毒怪物立刻结算一次毒伤（额外 +${Math.max(0, Math.round((getRarityMeta(r).utilityMult - 1) * 1.5))}）！`),
+  makePassive('cp_toxic_touch', 'cleric', '剧毒之触', '毒系被动', '🐍', { hook: 'basic_poison', baseValue: 1.1 },
+    (r) => `普通攻击命中时，自动附加 ${Math.max(1, Math.round(1.1 * getRarityMeta(r).utilityMult))} 层中毒。`),
+  makePassive('cp_blessed_vitality', 'cleric', '祝福生机', '医疗被动', '🍀', { hook: 'round_heal', baseValue: 1.5 },
+    (r) => `每回合结束自动回复 +${Math.max(1, Math.round(1.5 * getRarityMeta(r).utilityMult))} 点生命值。`),
+  makePassive('cp_venom_spread', 'cleric', '瘟疫传染', '毒系被动', '🦠', { hook: 'poison_spread', baseValue: 1 },
+    () => `中毒怪物死亡时，将其全部中毒层数传染给随机另一只已显露怪物！`),
+  makePassive('cp_guardian_grace', 'cleric', '圣盾恩典', '医疗被动', '🔔', { hook: 'floor_grace', baseValue: 6.5 },
+    (r) => `每进入新楼层获得 +${Math.round(6.5 * getRarityMeta(r).utilityMult)} 点护盾并额外回 2 魔力。`),
+  makePassive('cp_devotion', 'cleric', '虔诚信仰', '基础被动', '📿', { hook: 'flat_atk', baseValue: 1.5 },
+    (r) => `常驻提升攻击力 +${Math.max(1, Math.round(1.5 * getRarityMeta(r).utilityMult))} 点。`),
+  makePassive('cp_sanctified_robe', 'cleric', '圣洁法袍', '基础被动', '🧥', { hook: 'flat_def', baseValue: 1.0 },
+    (r) => `常驻提升防御力 +${Math.max(1, Math.round(1.0 * getRarityMeta(r).utilityMult))} 点。`),
+  makePassive('cp_toxic_weaken', 'cleric', '神经毒素', '毒系被动', '🧬', { hook: 'poison_weaken', baseValue: 2 },
+    () => `攻击已中毒的怪物时，使其虚弱 2 轮（攻击力 -35%）。`),
+  makePassive('cp_sacred_ward', 'cleric', '圣言结界', '医疗被动', '💠', { hook: 'skill_shield', baseValue: 2.6 },
+    (r) => `每次释放主动技能自动获得 +${Math.round(2.6 * getRarityMeta(r).utilityMult)} 点护盾。`),
+  makePassive('cp_alchemist_eye', 'cleric', '秘药学识', '运营被动', '⚗️', { hook: 'kill_xp', baseValue: 2.5 },
+    (r) => `每次击杀怪物额外获得 +${Math.round(2.5 * getRarityMeta(r).utilityMult)} 点探索经验。`),
+  makePassive('cp_soul_harvest', 'cleric', '灵魂滋养', '医疗被动', '🕯️', { hook: 'kill_soul', baseValue: 2.0 },
+    (r) => `每次击杀怪物回复 +${Math.round(2.0 * getRarityMeta(r).utilityMult)} 生命与 +1 魔力。`),
+];
+
+export const ALL_SKILLS: Record<string, FullSkillTemplate> = Object.fromEntries(
+  SKILL_LIST.map((s) => [s.id, s])
+);
+
+export function getSkillTemplate(skillId: string): FullSkillTemplate {
   return ALL_SKILLS[skillId] ?? ALL_SKILLS.w_slash;
 }
 
-export function getRoleSkillPool(roleId: RoleId, kind?: 'active' | 'passive'): SkillTemplate[] {
-  return Object.values(ALL_SKILLS).filter(
+export function getRoleSkillPool(roleId: RoleId, kind?: SkillKind): FullSkillTemplate[] {
+  return SKILL_LIST.filter(
     (s) => s.roleId === roleId && (kind === undefined || s.kind === kind)
   );
 }

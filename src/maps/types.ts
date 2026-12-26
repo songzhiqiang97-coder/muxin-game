@@ -11,6 +11,8 @@ export interface MapMonsterTemplate {
   hpPerFloor: number;
   baseAtk: number;
   atkPerFloor: number;
+  baseDef: number;
+  defPerFloor: number;
   epReward: number;
   minFloor: number;
   maxFloor?: number;

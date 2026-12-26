@@ -28,8 +28,8 @@ export interface SaveStore {
   deleteCoopSlot(slotId: string): void;
 }
 
-const SOLO_PREFIX = 'muxin_game::v3::solo::';
-const COOP_PREFIX = 'muxin_game::v3::coop::slots';
+const SOLO_PREFIX = 'muxin_game::v4::solo::';
+const COOP_PREFIX = 'muxin_game::v4::coop::slots';
 
 export class LocalStorageSaveStore implements SaveStore {
   private soloKey(roleId: RoleId, mapId: string): string {
@@ -69,7 +69,7 @@ export class LocalStorageSaveStore implements SaveStore {
       };
       window.localStorage.setItem(this.soloKey(roleId, mapId), JSON.stringify(sanitized));
     } catch {
-      // Ignore storage quota errors
+      // Ignore storage errors
     }
   }
 
@@ -95,7 +95,7 @@ export class LocalStorageSaveStore implements SaveStore {
       slots.unshift(slot);
       window.localStorage.setItem(COOP_PREFIX, JSON.stringify(slots));
     } catch {
-      // Ignore storage quota errors
+      // Ignore storage errors
     }
   }
 
@@ -104,7 +104,7 @@ export class LocalStorageSaveStore implements SaveStore {
       const slots = this.listCoopSlots().filter((s) => s.slotId !== slotId);
       window.localStorage.setItem(COOP_PREFIX, JSON.stringify(slots));
     } catch {
-      // Ignore storage quota errors
+      // Ignore storage errors
     }
   }
 }

@@ -51,6 +51,7 @@ export interface MonsterEntity {
   hp: number;
   maxHp: number;
   atk: number;
+  def: number;
   countdown: number;
   maxCountdown: number;
   epReward: number;
@@ -63,37 +64,34 @@ export interface SkillTemplate {
   roleId: RoleId;
   kind: SkillKind;
   name: string;
-  tag: string; // e.g., 剑术 / 盾甲 / 猛攻 / 冰系 / 火系 / 医疗 / 毒系
+  tag: string;
   icon: string;
-  cost: number; // MP cost for active skills; 0 for passive
+  cost: number;
   targetType: SkillTargetType;
   endsTurn: boolean;
   isStarter?: boolean;
+  /** Minimum rarity where this skill can naturally appear or be synthesized */
   minRarity?: RarityId;
-  description(level: number, rarity: RarityId): string;
+  description(rarity: RarityId): string;
 }
 
-export interface EquippedSkill {
+export interface SkillInstance {
+  uid: string;
   skillId: string;
   rarity: RarityId;
-  level: number;
 }
 
-export type StatBoostKind = 'atk' | 'maxHp' | 'def' | 'maxMp' | 'hybrid';
+export type StatBoostKind = 'atk' | 'maxHp' | 'def' | 'maxMp';
 
 export interface LevelUpChoice {
   choiceId: string;
-  kind: 'new_active' | 'new_passive' | 'upgrade_skill' | 'stat_boost';
+  kind: 'new_active' | 'new_passive' | 'stat_boost';
   rarity: RarityId;
   title: string;
   subtitle: string;
   description: string;
   icon: string;
-  // Payload fields
   skillId?: string;
-  upgradeSlotKind?: SkillKind;
-  upgradeSlotIndex?: number;
-  levelGain?: number;
   statKind?: StatBoostKind;
   statAmount?: number;
 }
@@ -101,15 +99,24 @@ export interface LevelUpChoice {
 export interface PendingChestSkill {
   skillId: string;
   rarity: RarityId;
-  existingSlotIndex: number | null; // If player already owns this skill, allow fusing/upgrading it!
   kind: SkillKind;
 }
 
-export interface PendingSkillReplace {
-  source: 'levelup' | 'chest';
-  kind: SkillKind;
+export interface PendingSynthesisChoices {
+  targetRarity: RarityId;
+  choices: Array<{
+    choiceId: string;
+    skillId: string;
+    rarity: RarityId;
+    kind: SkillKind;
+  }>;
+}
+
+export interface PendingBagOverflow {
+  source: 'levelup' | 'chest' | 'synthesis';
   skillId: string;
   rarity: RarityId;
+  kind: SkillKind;
 }
 
 export interface Tile {
@@ -145,16 +152,15 @@ export interface BalanceConfig {
   baseMonstersPerFloor: number;
   monstersPerFloorStep: number;
   chestsPerFloor: number;
-  extraKeysPerFloor: number;
-  startingKeys: number;
   monsterAttackInterval: number;
   bossAttackInterval: number;
   monsterHpMult: number;
   monsterAtkMult: number;
+  monsterDefMult: number;
   bossHpMult: number;
   bossAtkMult: number;
+  bossDefMult: number;
   epRewardMult: number;
-  // V3 Leveling & Rarity Luck parameters
   baseXpToLevel: number;
   xpStepPerLevel: number;
   rarityLevelBonus: number;
@@ -190,9 +196,9 @@ export interface PlayerState {
   def: number;
   mp: number;
   maxMp: number;
-  activeSkills: EquippedSkill[];  // Max 4 (Q / W / E / R)
-  passiveSkills: EquippedSkill[]; // Max 4
-  // Temporary combat buffs
+  activeSkills: SkillInstance[];  // Max 4 (Q / W / E / R)
+  passiveSkills: SkillInstance[]; // Max 4
+  skillBag: SkillInstance[];      // Max 10 (duplicates & spares for swapping / 3-in-1 synthesis!)
   guardTurns: number;
   furyBuffTurns: number;
   furyAtkBonus: number;
@@ -235,16 +241,17 @@ export interface GameState {
   status: 'playing' | 'gameover' | 'victory';
   player: PlayerState;
   grid: Tile[][];
-  // Pending interactive modals
   pendingLevelUps: number;
   pendingLevelChoices: LevelUpChoice[] | null;
-  pendingLevelIsMilestone: boolean; // true on every 5th level (Lv.5, 10, 15...)
+  pendingLevelIsMilestone: boolean;
   pendingChestSkill: PendingChestSkill | null;
-  pendingSkillReplace: PendingSkillReplace | null;
+  pendingSynthesis: PendingSynthesisChoices | null;
+  pendingBagOverflow: PendingBagOverflow | null;
   logs: CombatLogEntry[];
   nextLogId: number;
   monstersDefeated: number;
   tilesFlipped: number;
   chestsOpened: number;
+  synthesesDone: number;
   recentEvents: FloatingEvent[];
 }

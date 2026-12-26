@@ -1,19 +1,19 @@
 import { getActiveBalanceConfig } from './balance';
-import { getRarityMeta, isHigherRarity, rollRarity } from './rarity';
+import { getNextRarity, getRarityMeta, RARITIES, rollRarity } from './rarity';
 import { generateFloorGrid } from '../generator/floorGenerator';
 import { generateRandomSeed, SeededRNG } from '../generator/prng';
 import { getMapTheme } from '../maps';
 import {
+  computeAtkFormula,
   getRoleBaseStats,
   getRoleMeta,
   getRoleSkillPool,
   getSkillTemplate,
-  skillPowerScale,
+  type PassiveSkillEffect,
 } from '../roles/skills';
 import type {
   CombatLogEntry,
   DifficultyId,
-  EquippedSkill,
   GameMode,
   GameState,
   LevelUpChoice,
@@ -21,14 +21,16 @@ import type {
   MonsterEntity,
   RarityId,
   RoleId,
+  SkillInstance,
   SkillKind,
   StatBoostKind,
   Tile,
 } from './types';
 
-export const STATE_VERSION = 3;
+export const STATE_VERSION = 4;
 export const MAX_ACTIVE_SKILLS = 4;
 export const MAX_PASSIVE_SKILLS = 4;
+export const MAX_SKILL_BAG = 10;
 export const ACTIVE_HOTKEYS = ['Q', 'W', 'E', 'R'] as const;
 
 const DIRS = [
@@ -40,6 +42,10 @@ const DIRS = [
 
 export function tileKey(row: number, col: number): string {
   return `${row},${col}`;
+}
+
+function nextUid(state: GameState, prefix: string): string {
+  return `${prefix}_${state.nextLogId++}`;
 }
 
 function addLog(
@@ -82,12 +88,27 @@ export function hasBlockingModal(state: GameState): boolean {
   return (
     state.pendingLevelChoices !== null ||
     state.pendingChestSkill !== null ||
-    state.pendingSkillReplace !== null
+    state.pendingSynthesis !== null ||
+    state.pendingBagOverflow !== null
   );
 }
 
-export function findPassive(state: GameState, skillId: string): EquippedSkill | undefined {
-  return state.player.passiveSkills.find((p) => p.skillId === skillId);
+function getPassivesByHook(
+  state: GameState,
+  hook: PassiveSkillEffect['hook']
+): Array<{ inst: SkillInstance; baseValue: number; utilityMult: number }> {
+  const out: Array<{ inst: SkillInstance; baseValue: number; utilityMult: number }> = [];
+  for (const inst of state.player.passiveSkills) {
+    const tpl = getSkillTemplate(inst.skillId);
+    if (tpl.passive && tpl.passive.hook === hook) {
+      out.push({
+        inst,
+        baseValue: tpl.passive.baseValue,
+        utilityMult: getRarityMeta(inst.rarity).utilityMult,
+      });
+    }
+  }
+  return out;
 }
 
 export function getEffectiveAtk(state: GameState): number {
@@ -95,11 +116,26 @@ export function getEffectiveAtk(state: GameState): number {
   if (state.player.furyBuffTurns > 0) {
     atk += state.player.furyAtkBonus;
   }
-  const berserk = findPassive(state, 'wp_berserk');
-  if (berserk && state.player.hp <= state.player.maxHp * 0.65) {
-    atk += Math.round(3.5 * skillPowerScale(berserk.level, berserk.rarity));
+  for (const p of getPassivesByHook(state, 'flat_atk')) {
+    atk += Math.max(1, Math.round(p.baseValue * p.utilityMult));
+  }
+  if (state.player.hp <= state.player.maxHp * 0.6) {
+    for (const p of getPassivesByHook(state, 'low_hp_atk')) {
+      atk += Math.round(p.baseValue * p.utilityMult);
+    }
   }
   return atk;
+}
+
+export function getEffectiveDef(state: GameState): number {
+  let def = state.player.def;
+  for (const p of getPassivesByHook(state, 'flat_def')) {
+    def += Math.max(1, Math.round(p.baseValue * p.utilityMult));
+  }
+  for (const p of getPassivesByHook(state, 'arcane_shell')) {
+    def += Math.max(1, Math.round(p.baseValue * p.utilityMult));
+  }
+  return def;
 }
 
 export function getLockedTileKeys(state: GameState): Set<string> {
@@ -149,11 +185,6 @@ export function getReachableTileKeys(state: GameState): Set<string> {
   return reachable;
 }
 
-/**
- * Returns the one-time monster distance clue recorded when this blank tile was flipped.
- * Once any of its nearest target monster tiles is revealed, the clue disappears permanently
- * and never re-points to another monster.
- */
 export function getActiveTileClueDistance(state: GameState, tile: Tile): number | null {
   if (!tile.revealed || tile.content !== 'empty' || !tile.hasClue) return null;
   if (tile.clueDistance === undefined || !tile.clueTargets || tile.clueTargets.length === 0) {
@@ -203,18 +234,6 @@ export function getRevealedMonsters(state: GameState): Array<{ tile: Tile; monst
   return list;
 }
 
-export function countRemainingFloorKeys(state: GameState): number {
-  let remaining = 0;
-  for (let r = 0; r < state.rows; r++) {
-    for (let c = 0; c < state.cols; c++) {
-      const t = state.grid[r][c];
-      if (t.content === 'key' && !t.collected) remaining++;
-      if (t.content === 'monster' && t.monster && t.monster.hp > 0 && t.monster.dropsKey) remaining++;
-    }
-  }
-  return remaining;
-}
-
 export function createNewRun(
   roleId: RoleId,
   mapId = 'base_temple',
@@ -249,29 +268,30 @@ export function createNewRun(
     cols,
     entranceRow,
     entranceCol,
-    keys: Math.max(0, Math.round(config.startingKeys)),
+    keys: 0,
     exitUnlocked: false,
     status: 'playing',
     player: {
       roleId,
       level: 1,
       xp: 0,
-      xpToNext: Math.max(10, Math.round(config.baseXpToLevel)),
+      xpToNext: Math.max(12, Math.round(config.baseXpToLevel)),
       hp: stats.baseHp,
       maxHp: stats.baseHp,
       shield: 0,
       atk: stats.baseAtk,
       def: stats.baseDef,
-      mp: Math.min(stats.baseMaxMp, 5),
+      mp: Math.min(stats.baseMaxMp, 4),
       maxMp: stats.baseMaxMp,
       activeSkills: [
         {
+          uid: 'starter_0',
           skillId: roleMeta.starterSkillId,
           rarity: 'white',
-          level: 1,
         },
       ],
       passiveSkills: [],
+      skillBag: [],
       guardTurns: 0,
       furyBuffTurns: 0,
       furyAtkBonus: 0,
@@ -285,12 +305,14 @@ export function createNewRun(
     pendingLevelChoices: null,
     pendingLevelIsMilestone: false,
     pendingChestSkill: null,
-    pendingSkillReplace: null,
+    pendingSynthesis: null,
+    pendingBagOverflow: null,
     logs: [],
     nextLogId: 1,
     monstersDefeated: 0,
     tilesFlipped: 0,
     chestsOpened: 0,
+    synthesesDone: 0,
     recentEvents: [],
   };
 
@@ -298,7 +320,7 @@ export function createNewRun(
   theme.hooks?.onFloorGenerated?.(state, new SeededRNG(`${seed}::hook::F1`));
   addLog(
     state,
-    `踏入【${theme.name}】第 1/${state.maxFloors} 层（${roleMeta.name} · 初始技能【${starter.name}】），探索攒经验即可升级三选一！`,
+    `踏入【${theme.name}】第 1/${state.maxFloors} 层（${roleMeta.name} · 初始技能【${starter.name}】），前期注重运营属性与白绿过渡，凑齐 3 个同色技能可三合一升阶！`,
     'system'
   );
   return state;
@@ -308,9 +330,6 @@ function gainMp(state: GameState, amount: number): void {
   state.player.mp = Math.min(state.player.maxMp, state.player.mp + amount);
 }
 
-/**
- * Adds Exploration XP and queues Level-Up 3-Choice modals whenever threshold is reached.
- */
 function gainXp(state: GameState, amount: number): void {
   if (amount <= 0) return;
   const config = getActiveBalanceConfig();
@@ -320,15 +339,15 @@ function gainXp(state: GameState, amount: number): void {
     state.player.xp -= state.player.xpToNext;
     state.player.level += 1;
     state.player.xpToNext = Math.max(
-      12,
+      14,
       Math.round(config.baseXpToLevel + (state.player.level - 1) * config.xpStepPerLevel)
     );
     state.pendingLevelUps += 1;
-    state.player.hp = Math.min(state.player.maxHp, state.player.hp + 5);
+    state.player.hp = Math.min(state.player.maxHp, state.player.hp + 4);
     gainMp(state, 1);
     addLog(
       state,
-      `✨ 升级至 Lv.${state.player.level}${state.player.level % 5 === 0 ? '（每 5 级突破：必出全技能！）' : ''}！回复 5 生命与 1 魔力。`,
+      `✨ 升级至 Lv.${state.player.level}${state.player.level % 5 === 0 ? '（每 5 级突破：必出全技能！）' : ''}！`,
       'system'
     );
   }
@@ -336,39 +355,27 @@ function gainXp(state: GameState, amount: number): void {
   ensurePendingLevelChoices(state);
 }
 
-function makeStatChoice(
-  rng: SeededRNG,
+// =========================================================================
+// Single-Stat Cards & Level-Up 3-Choice (Strict 1 Stat per Option!)
+// =========================================================================
+
+function makeSingleStatChoice(
   rarity: RarityId,
   statKind: StatBoostKind,
   choiceId: string
 ): LevelUpChoice {
-  const rank = getRarityMeta(rarity).rank; // 0..5
+  const rank = getRarityMeta(rarity).rank;
   if (statKind === 'atk') {
-    const vals = [1, 2, 3, 5, 7, 10];
+    const vals = [1, 2, 3, 4, 6, 8];
     const amt = vals[rank];
     return {
       choiceId,
       kind: 'stat_boost',
       rarity,
       title: `攻击力 +${amt}`,
-      subtitle: '属性强化',
-      description: `永久提升基础攻击力 +${amt} 点。`,
+      subtitle: '单一属性强化',
+      description: `永久提升攻击力 +${amt} 点。`,
       icon: '⚔️',
-      statKind,
-      statAmount: amt,
-    };
-  }
-  if (statKind === 'maxHp') {
-    const vals = [10, 16, 24, 34, 48, 68];
-    const amt = vals[rank];
-    return {
-      choiceId,
-      kind: 'stat_boost',
-      rarity,
-      title: `生命上限 +${amt}`,
-      subtitle: '属性强化',
-      description: `永久提升生命上限 +${amt} 点，并立刻回复等量生命值。`,
-      icon: '❤️',
       statKind,
       statAmount: amt,
     };
@@ -380,302 +387,158 @@ function makeStatChoice(
       choiceId,
       kind: 'stat_boost',
       rarity,
-      title: `护甲 +${amt}`,
-      subtitle: '属性强化',
-      description: `永久提升护甲 +${amt} 点，并附赠 +${amt * 5} 点当前护盾。`,
+      title: `防御力 +${amt}`,
+      subtitle: '单一属性强化',
+      description: `永久提升防御力 +${amt} 点（每次受击直接减伤）。`,
       icon: '🛡️',
       statKind,
       statAmount: amt,
     };
   }
-  if (statKind === 'maxMp') {
-    const vals = [1, 1, 2, 2, 3, 4];
+  if (statKind === 'maxHp') {
+    const vals = [8, 12, 18, 26, 36, 50];
     const amt = vals[rank];
     return {
       choiceId,
       kind: 'stat_boost',
       rarity,
-      title: `魔力上限 +${amt}`,
-      subtitle: '属性强化',
-      description: `永久提升魔力上限 +${amt} 点，并立刻回满 ${amt + 1} 点魔力。`,
-      icon: '⚡',
+      title: `生命上限 +${amt}`,
+      subtitle: '单一属性强化',
+      description: `永久提升生命上限 +${amt} 点，并回复等量生命值。`,
+      icon: '❤️',
       statKind,
       statAmount: amt,
     };
   }
-  // hybrid
-  const atkAmt = [1, 1, 2, 3, 4, 6][rank];
-  const hpAmt = [6, 10, 16, 24, 34, 48][rank];
-  const defAmt = rank >= 3 ? 2 : 1;
+  const vals = [1, 1, 2, 2, 3, 4];
+  const amt = vals[rank];
   return {
     choiceId,
     kind: 'stat_boost',
     rarity,
-    title: `全能祝福（攻+${atkAmt} 血+${hpAmt} 甲+${defAmt}）`,
-    subtitle: '综合属性',
-    description: `永久提升攻击 +${atkAmt}、生命上限 +${hpAmt}（并回血）、护甲 +${defAmt}。`,
-    icon: rng.next() < 0.5 ? '🌟' : '👑',
-    statKind: 'hybrid',
-    statAmount: rank,
+    title: `魔力上限 +${amt}`,
+    subtitle: '单一属性强化',
+    description: `永久提升魔力上限 +${amt} 点，并回复 +${amt} 魔力。`,
+    icon: '⚡',
+    statKind: 'maxMp',
+    statAmount: amt,
   };
 }
 
-/**
- * Generates 3 choices for the next pending level-up.
- * Every 5th level (Lv.5, 10, 15...) guarantees ALL 3 options are skills!
- */
 export function ensurePendingLevelChoices(state: GameState): void {
   if (
     state.status !== 'playing' ||
     state.pendingLevelUps <= 0 ||
     state.pendingLevelChoices !== null ||
     state.pendingChestSkill !== null ||
-    state.pendingSkillReplace !== null
+    state.pendingSynthesis !== null ||
+    state.pendingBagOverflow !== null
   ) {
     return;
   }
 
   const config = getActiveBalanceConfig();
-  // Exact level number for this queued level-up
   const milestoneLevel = state.player.level - state.pendingLevelUps + 1;
   const isMilestone = milestoneLevel % 5 === 0;
   const rng = new SeededRNG(
     `${state.seed}::lvlup::L${milestoneLevel}::F${state.floor}::T${state.turn}::N${state.nextLogId}`
   );
 
-  const rolePool = getRoleSkillPool(state.player.roleId);
-  const ownedActiveIds = new Set(state.player.activeSkills.map((s) => s.skillId));
-  const ownedPassiveIds = new Set(state.player.passiveSkills.map((s) => s.skillId));
-
-  const unownedActives = rolePool.filter((s) => s.kind === 'active' && !ownedActiveIds.has(s.id));
-  const unownedPassives = rolePool.filter((s) => s.kind === 'passive' && !ownedPassiveIds.has(s.id));
-
-  const equippedUpgradables: Array<{ kind: SkillKind; index: number; eq: EquippedSkill }> = [
-    ...state.player.activeSkills.map((eq, index) => ({ kind: 'active' as const, index, eq })),
-    ...state.player.passiveSkills.map((eq, index) => ({ kind: 'passive' as const, index, eq })),
-  ];
+  const actives = getRoleSkillPool(state.player.roleId, 'active');
+  const passives = getRoleSkillPool(state.player.roleId, 'passive');
+  const statPool: StatBoostKind[] = ['atk', 'def', 'maxHp', 'maxMp'];
 
   const choices: LevelUpChoice[] = [];
-  const usedSignatures = new Set<string>();
-  const extraLuck = isMilestone ? 2.5 : 0;
+  const usedKeys = new Set<string>();
+  const extraStageBonus = isMilestone ? 1.8 : 0;
 
-  // Determine slot archetypes for the 3 cards
-  let desiredKinds: Array<'new_active' | 'new_passive' | 'upgrade_skill' | 'stat_boost'>;
+  let slotKinds: Array<'new_active' | 'new_passive' | 'stat_boost'>;
   if (isMilestone) {
-    // Every 5th level: ALL 3 options are strictly skill options!
-    desiredKinds = ['new_active', 'new_passive', 'upgrade_skill'];
+    slotKinds = rng.next() < 0.5 ? ['new_active', 'new_passive', 'new_active'] : ['new_active', 'new_passive', 'new_passive'];
   } else {
-    // Normal level: rich mix of skills & stat boosts
-    const roll = rng.next();
-    if (roll < 0.36) {
-      desiredKinds = ['new_active', 'new_passive', 'stat_boost'];
-    } else if (roll < 0.68) {
-      desiredKinds = ['new_active', 'upgrade_skill', 'stat_boost'];
-    } else {
-      desiredKinds = ['new_passive', 'upgrade_skill', 'stat_boost'];
-    }
+    const r = rng.next();
+    if (r < 0.34) slotKinds = ['new_active', 'stat_boost', 'stat_boost'];
+    else if (r < 0.68) slotKinds = ['new_passive', 'stat_boost', 'stat_boost'];
+    else slotKinds = ['new_active', 'new_passive', 'stat_boost'];
   }
 
-  const tryCreateSkillChoice = (
-    preferred: 'new_active' | 'new_passive' | 'upgrade_skill',
-    idx: number
-  ): LevelUpChoice | null => {
-    const order: Array<'new_active' | 'new_passive' | 'upgrade_skill'> =
-      preferred === 'new_active'
-        ? ['new_active', 'new_passive', 'upgrade_skill']
-        : preferred === 'new_passive'
-          ? ['new_passive', 'new_active', 'upgrade_skill']
-          : ['upgrade_skill', 'new_active', 'new_passive'];
-
-    for (const kind of order) {
-      if (kind === 'new_active') {
-        const avail = unownedActives.filter((s) => !usedSignatures.has(`skill:${s.id}`));
-        if (avail.length > 0) {
-          const tpl = rng.pick(avail);
-          const rarity = rollRarity(
-            rng,
-            milestoneLevel,
-            state.floor,
-            config,
-            extraLuck,
-            tpl.minRarity ?? 'white'
-          );
-          usedSignatures.add(`skill:${tpl.id}`);
-          return {
-            choiceId: `c_${state.nextLogId++}_${idx}`,
-            kind: 'new_active',
-            rarity,
-            title: tpl.name,
-            subtitle: `新主动技能 · ${tpl.tag} · ${tpl.cost}⚡`,
-            description: tpl.description(1, rarity),
-            icon: tpl.icon,
-            skillId: tpl.id,
-          };
-        }
-      } else if (kind === 'new_passive') {
-        const avail = unownedPassives.filter((s) => !usedSignatures.has(`skill:${s.id}`));
-        if (avail.length > 0) {
-          const tpl = rng.pick(avail);
-          const rarity = rollRarity(
-            rng,
-            milestoneLevel,
-            state.floor,
-            config,
-            extraLuck,
-            tpl.minRarity ?? 'white'
-          );
-          usedSignatures.add(`skill:${tpl.id}`);
-          return {
-            choiceId: `c_${state.nextLogId++}_${idx}`,
-            kind: 'new_passive',
-            rarity,
-            title: tpl.name,
-            subtitle: `新被动技能 · ${tpl.tag}`,
-            description: tpl.description(1, rarity),
-            icon: tpl.icon,
-            skillId: tpl.id,
-          };
-        }
-      } else if (kind === 'upgrade_skill') {
-        const avail = equippedUpgradables.filter(
-          (u) => !usedSignatures.has(`upg:${u.kind}:${u.index}`)
-        );
-        if (avail.length > 0) {
-          const target = rng.pick(avail);
-          const tpl = getSkillTemplate(target.eq.skillId);
-          const rarity = rollRarity(rng, milestoneLevel, state.floor, config, extraLuck);
-          const lvGain = getRarityMeta(rarity).upgradeLevels;
-          const nextLv = target.eq.level + lvGain;
-          const nextRarity = isHigherRarity(rarity, target.eq.rarity) ? rarity : target.eq.rarity;
-          usedSignatures.add(`upg:${target.kind}:${target.index}`);
-          return {
-            choiceId: `c_${state.nextLogId++}_${idx}`,
-            kind: 'upgrade_skill',
-            rarity,
-            title: `强化：${tpl.name}`,
-            subtitle: `已有${target.kind === 'active' ? '主动' : '被动'} Lv.${target.eq.level} → Lv.${nextLv}${nextRarity !== target.eq.rarity ? ` · 品质升阶!` : ''}`,
-            description: tpl.description(nextLv, nextRarity),
-            icon: tpl.icon,
-            skillId: tpl.id,
-            upgradeSlotKind: target.kind,
-            upgradeSlotIndex: target.index,
-            levelGain: lvGain,
-          };
-        }
-      }
-    }
-    return null;
-  };
-
-  const statPool: StatBoostKind[] = ['atk', 'maxHp', 'def', 'maxMp', 'hybrid'];
-
   for (let i = 0; i < 3; i++) {
-    const want = desiredKinds[i];
-    if (want !== 'stat_boost') {
-      const skillCard = tryCreateSkillChoice(want, i);
-      if (skillCard) {
-        choices.push(skillCard);
-        continue;
-      }
+    const want = slotKinds[i];
+    if (want === 'stat_boost') {
+      const availStats = statPool.filter((s) => !usedKeys.has(`stat:${s}`));
+      const statKind = rng.pick(availStats.length > 0 ? availStats : statPool);
+      usedKeys.add(`stat:${statKind}`);
+      const rarity = rollRarity(rng, milestoneLevel, state.floor, config, extraStageBonus);
+      choices.push(makeSingleStatChoice(rarity, statKind, `c_${state.nextLogId++}_${i}`));
+    } else {
+      const rarity = rollRarity(rng, milestoneLevel, state.floor, config, extraStageBonus);
+      const rarityRank = RARITIES[rarity].rank;
+      const pool = (want === 'new_active' ? actives : passives).filter(
+        (s) =>
+          !usedKeys.has(`skill:${s.id}`) &&
+          (s.minRarity === undefined || RARITIES[s.minRarity].rank <= rarityRank)
+      );
+      const fallback = (want === 'new_active' ? actives : passives).filter(
+        (s) => !usedKeys.has(`skill:${s.id}`)
+      );
+      const tpl = rng.pick(pool.length > 0 ? pool : fallback);
+      usedKeys.add(`skill:${tpl.id}`);
+      const alreadyEquipped =
+        want === 'new_active'
+          ? state.player.activeSkills.some((s) => s.skillId === tpl.id)
+          : state.player.passiveSkills.some((s) => s.skillId === tpl.id);
+      choices.push({
+        choiceId: `c_${state.nextLogId++}_${i}`,
+        kind: want,
+        rarity,
+        title: tpl.name,
+        subtitle: `${want === 'new_active' ? `主动技能 · ${tpl.cost}⚡` : '被动技能'} · ${tpl.tag}${alreadyEquipped ? '（入背包可合成）' : ''}`,
+        description: tpl.description(rarity),
+        icon: tpl.icon,
+        skillId: tpl.id,
+      });
     }
-    // Stat boost card (or fallback if every single skill option was exhausted)
-    const availStats = statPool.filter((st) => !usedSignatures.has(`stat:${st}`));
-    const chosenStat = rng.pick(availStats.length > 0 ? availStats : statPool);
-    usedSignatures.add(`stat:${chosenStat}`);
-    const rarity = rollRarity(rng, milestoneLevel, state.floor, config, extraLuck);
-    choices.push(makeStatChoice(rng, rarity, chosenStat, `c_${state.nextLogId++}_${i}`));
   }
 
   state.pendingLevelChoices = choices;
   state.pendingLevelIsMilestone = isMilestone;
 }
 
-export function selectLevelUpChoice(state: GameState, choiceId: string): ActionResult {
-  if (!state.pendingLevelChoices) return { ok: false, sound: 'error' };
-  const choice = state.pendingLevelChoices.find((c) => c.choiceId === choiceId);
-  if (!choice) return { ok: false, sound: 'error' };
+function acquireSkill(
+  state: GameState,
+  skillId: string,
+  rarity: RarityId,
+  source: 'levelup' | 'chest' | 'synthesis'
+): boolean {
+  const tpl = getSkillTemplate(skillId);
+  const rm = getRarityMeta(rarity);
+  const bar = tpl.kind === 'active' ? state.player.activeSkills : state.player.passiveSkills;
+  const maxBar = tpl.kind === 'active' ? MAX_ACTIVE_SKILLS : MAX_PASSIVE_SKILLS;
+  const hasSameEquipped = bar.some((s) => s.skillId === skillId);
 
-  const rarityMeta = getRarityMeta(choice.rarity);
-
-  if (choice.kind === 'stat_boost') {
-    const amt = choice.statAmount ?? 1;
-    if (choice.statKind === 'atk') {
-      state.player.atk += amt;
-    } else if (choice.statKind === 'maxHp') {
-      state.player.maxHp += amt;
-      state.player.hp = Math.min(state.player.maxHp, state.player.hp + amt);
-    } else if (choice.statKind === 'def') {
-      state.player.def += amt;
-      state.player.shield += amt * 5;
-    } else if (choice.statKind === 'maxMp') {
-      state.player.maxMp += amt;
-      gainMp(state, amt + 1);
-    } else if (choice.statKind === 'hybrid') {
-      const rank = amt;
-      const atkAmt = [1, 1, 2, 3, 4, 6][rank];
-      const hpAmt = [6, 10, 16, 24, 34, 48][rank];
-      const defAmt = rank >= 3 ? 2 : 1;
-      state.player.atk += atkAmt;
-      state.player.maxHp += hpAmt;
-      state.player.hp = Math.min(state.player.maxHp, state.player.hp + hpAmt);
-      state.player.def += defAmt;
-    }
-    addLog(state, `升级选择【${rarityMeta.name} · ${choice.title}】生效！`, 'loot');
-    finishOneLevelUp(state);
-    return { ok: true, sound: 'loot' };
+  if (bar.length < maxBar && !hasSameEquipped) {
+    bar.push({ uid: nextUid(state, 'sk'), skillId, rarity });
+    addLog(state, `装备${tpl.kind === 'active' ? '主动' : '被动'}技能【${rm.name} · ${tpl.name}】！`, 'skill');
+    return true;
   }
 
-  if (choice.kind === 'upgrade_skill' && choice.upgradeSlotKind && choice.upgradeSlotIndex !== undefined) {
-    const arr =
-      choice.upgradeSlotKind === 'active'
-        ? state.player.activeSkills
-        : state.player.passiveSkills;
-    const eq = arr[choice.upgradeSlotIndex];
-    if (eq) {
-      eq.level += choice.levelGain ?? 1;
-      if (isHigherRarity(choice.rarity, eq.rarity)) {
-        eq.rarity = choice.rarity;
-      }
-      const tpl = getSkillTemplate(eq.skillId);
-      addLog(
-        state,
-        `强化技能【${tpl.name}】至 Lv.${eq.level}（${getRarityMeta(eq.rarity).name}）！`,
-        'skill'
-      );
-    }
-    finishOneLevelUp(state);
-    return { ok: true, sound: 'skill' };
+  if (state.player.skillBag.length < MAX_SKILL_BAG) {
+    state.player.skillBag.push({ uid: nextUid(state, 'sk'), skillId, rarity });
+    addLog(
+      state,
+      `【${rm.name} · ${tpl.name}】已存入技能背包（${state.player.skillBag.length}/${MAX_SKILL_BAG}，可随时替换或三合一合成）！`,
+      'loot'
+    );
+    return true;
   }
 
-  if ((choice.kind === 'new_active' || choice.kind === 'new_passive') && choice.skillId) {
-    const kind: SkillKind = choice.kind === 'new_active' ? 'active' : 'passive';
-    const arr = kind === 'active' ? state.player.activeSkills : state.player.passiveSkills;
-    const maxSlots = kind === 'active' ? MAX_ACTIVE_SKILLS : MAX_PASSIVE_SKILLS;
-    const tpl = getSkillTemplate(choice.skillId);
-
-    if (arr.length < maxSlots) {
-      arr.push({ skillId: choice.skillId, rarity: choice.rarity, level: 1 });
-      addLog(
-        state,
-        `习得${kind === 'active' ? '主动' : '被动'}技能【${rarityMeta.name} · ${tpl.name}】！`,
-        'skill'
-      );
-      finishOneLevelUp(state);
-      return { ok: true, sound: 'skill' };
-    }
-
-    // Slots full -> prompt player to choose which existing skill slot to overwrite!
-    state.pendingLevelChoices = null;
-    state.pendingSkillReplace = {
-      source: 'levelup',
-      kind,
-      skillId: choice.skillId,
-      rarity: choice.rarity,
-    };
-    return { ok: true, sound: 'skill' };
-  }
-
-  return { ok: false };
+  state.pendingBagOverflow = {
+    source,
+    skillId,
+    rarity,
+    kind: tpl.kind,
+  };
+  return false;
 }
 
 function finishOneLevelUp(state: GameState): void {
@@ -685,133 +548,281 @@ function finishOneLevelUp(state: GameState): void {
   ensurePendingLevelChoices(state);
 }
 
-/**
- * Resolves the Chest Skill Reward modal ('equip' or 'discard').
- */
+export function selectLevelUpChoice(state: GameState, choiceId: string): ActionResult {
+  if (!state.pendingLevelChoices) return { ok: false, sound: 'error' };
+  const choice = state.pendingLevelChoices.find((c) => c.choiceId === choiceId);
+  if (!choice) return { ok: false, sound: 'error' };
+
+  const rm = getRarityMeta(choice.rarity);
+
+  if (choice.kind === 'stat_boost') {
+    const amt = choice.statAmount ?? 1;
+    if (choice.statKind === 'atk') {
+      state.player.atk += amt;
+    } else if (choice.statKind === 'def') {
+      state.player.def += amt;
+    } else if (choice.statKind === 'maxHp') {
+      state.player.maxHp += amt;
+      state.player.hp = Math.min(state.player.maxHp, state.player.hp + amt);
+    } else if (choice.statKind === 'maxMp') {
+      state.player.maxMp += amt;
+      gainMp(state, amt);
+    }
+    addLog(state, `升级选择【${rm.name} · ${choice.title}】！`, 'loot');
+    finishOneLevelUp(state);
+    return { ok: true, sound: 'loot' };
+  }
+
+  if ((choice.kind === 'new_active' || choice.kind === 'new_passive') && choice.skillId) {
+    state.pendingLevelChoices = null;
+    const placed = acquireSkill(state, choice.skillId, choice.rarity, 'levelup');
+    if (placed) {
+      finishOneLevelUp(state);
+    }
+    return { ok: true, sound: 'skill' };
+  }
+
+  return { ok: false };
+}
+
+// =========================================================================
+// Skill Bag Management, Swapping & 3-in-1 Synthesis (3-Choice!)
+// =========================================================================
+
+export function equipFromBag(
+  state: GameState,
+  bagUid: string,
+  replaceSlotIndex?: number
+): ActionResult {
+  const bagIdx = state.player.skillBag.findIndex((s) => s.uid === bagUid);
+  if (bagIdx === -1) return { ok: false, sound: 'error', message: '背包中未找到该技能' };
+
+  const item = state.player.skillBag[bagIdx];
+  const tpl = getSkillTemplate(item.skillId);
+  const bar = tpl.kind === 'active' ? state.player.activeSkills : state.player.passiveSkills;
+  const maxBar = tpl.kind === 'active' ? MAX_ACTIVE_SKILLS : MAX_PASSIVE_SKILLS;
+  const sameEquippedIdx = bar.findIndex((s) => s.skillId === item.skillId);
+
+  if (replaceSlotIndex !== undefined && replaceSlotIndex >= 0 && replaceSlotIndex < bar.length) {
+    if (sameEquippedIdx !== -1 && sameEquippedIdx !== replaceSlotIndex) {
+      return { ok: false, sound: 'error', message: '技能栏中已装备同名技能，请直接替换同名槽位' };
+    }
+    const old = bar[replaceSlotIndex];
+    bar[replaceSlotIndex] = item;
+    state.player.skillBag[bagIdx] = old;
+    addLog(
+      state,
+      `已用【${getRarityMeta(item.rarity).shortName}·${tpl.name}】替换【${getRarityMeta(old.rarity).shortName}·${getSkillTemplate(old.skillId).name}】。`,
+      'skill'
+    );
+    return { ok: true, sound: 'skill' };
+  }
+
+  if (sameEquippedIdx !== -1) {
+    const old = bar[sameEquippedIdx];
+    bar[sameEquippedIdx] = item;
+    state.player.skillBag[bagIdx] = old;
+    addLog(
+      state,
+      `已将栏位中的【${tpl.name}】换为【${getRarityMeta(item.rarity).name}】版本（旧版退回背包）。`,
+      'skill'
+    );
+    return { ok: true, sound: 'skill' };
+  }
+
+  if (bar.length < maxBar) {
+    state.player.skillBag.splice(bagIdx, 1);
+    bar.push(item);
+    addLog(state, `从背包装备了【${getRarityMeta(item.rarity).shortName}·${tpl.name}】！`, 'skill');
+    return { ok: true, sound: 'skill' };
+  }
+
+  return { ok: false, sound: 'error', message: '技能栏已满，请选择要替换的技能槽' };
+}
+
+export function unequipToBag(state: GameState, kind: SkillKind, slotIndex: number): ActionResult {
+  const bar = kind === 'active' ? state.player.activeSkills : state.player.passiveSkills;
+  if (slotIndex < 0 || slotIndex >= bar.length) return { ok: false, sound: 'error' };
+  if (kind === 'active' && bar.length <= 1) {
+    return { ok: false, sound: 'error', message: '至少需要保留 1 个主动技能在技能栏中' };
+  }
+  if (state.player.skillBag.length >= MAX_SKILL_BAG) {
+    return { ok: false, sound: 'error', message: '技能背包已满（10/10），请先合成或清理背包' };
+  }
+  const [removed] = bar.splice(slotIndex, 1);
+  state.player.skillBag.push(removed);
+  const tpl = getSkillTemplate(removed.skillId);
+  addLog(state, `已将【${getRarityMeta(removed.rarity).shortName}·${tpl.name}】卸下放入背包。`, 'info');
+  return { ok: true, sound: 'flip' };
+}
+
+export function discardFromBag(state: GameState, bagUid: string): ActionResult {
+  const idx = state.player.skillBag.findIndex((s) => s.uid === bagUid);
+  if (idx === -1) return { ok: false, sound: 'error' };
+  const [removed] = state.player.skillBag.splice(idx, 1);
+  const tpl = getSkillTemplate(removed.skillId);
+  const xp = 6 + getRarityMeta(removed.rarity).rank * 4;
+  addLog(state, `分解背包中的【${getRarityMeta(removed.rarity).shortName}·${tpl.name}】，获得 +${xp} 经验。`, 'loot');
+  gainXp(state, xp);
+  return { ok: true, sound: 'loot' };
+}
+
+export function startBagSynthesis(state: GameState, bagUids: string[]): ActionResult {
+  if (hasBlockingModal(state)) return { ok: false, sound: 'error' };
+  const uniqueUids = Array.from(new Set(bagUids));
+  if (uniqueUids.length !== 3) {
+    return { ok: false, sound: 'error', message: '请选择恰好 3 个同品质技能进行合成' };
+  }
+
+  const items: SkillInstance[] = [];
+  for (const uid of uniqueUids) {
+    const found = state.player.skillBag.find((s) => s.uid === uid);
+    if (!found) return { ok: false, sound: 'error', message: '所选技能不在背包中' };
+    items.push(found);
+  }
+
+  const baseRarity = items[0].rarity;
+  if (!items.every((i) => i.rarity === baseRarity)) {
+    return { ok: false, sound: 'error', message: '必须选择 3 个相同品质的技能！' };
+  }
+
+  const nextRarity = getNextRarity(baseRarity);
+  if (!nextRarity) {
+    return { ok: false, sound: 'error', message: '红色神话已是最高品质，无法继续合成' };
+  }
+
+  const uidSet = new Set(uniqueUids);
+  state.player.skillBag = state.player.skillBag.filter((s) => !uidSet.has(s.uid));
+  state.synthesesDone++;
+
+  const rng = new SeededRNG(
+    `${state.seed}::synth::S${state.synthesesDone}::F${state.floor}::T${state.turn}::N${state.nextLogId}`
+  );
+  const nextRank = RARITIES[nextRarity].rank;
+  const eligible = getRoleSkillPool(state.player.roleId).filter(
+    (s) => s.minRarity === undefined || RARITIES[s.minRarity].rank <= nextRank
+  );
+  const picked = rng.shuffle([...eligible]).slice(0, 3);
+
+  state.pendingSynthesis = {
+    targetRarity: nextRarity,
+    choices: picked.map((tpl, i) => ({
+      choiceId: `syn_${state.nextLogId++}_${i}`,
+      skillId: tpl.id,
+      rarity: nextRarity,
+      kind: tpl.kind,
+    })),
+  };
+
+  addLog(
+    state,
+    `✨ 3 个【${getRarityMeta(baseRarity).shortName}】技能三合一合成 → 请从 3 个【${getRarityMeta(nextRarity).name}】技能中选 1 个！`,
+    'skill'
+  );
+  return { ok: true, sound: 'skill' };
+}
+
+export function selectSynthesisChoice(state: GameState, choiceId: string): ActionResult {
+  const syn = state.pendingSynthesis;
+  if (!syn) return { ok: false, sound: 'error' };
+  const chosen = syn.choices.find((c) => c.choiceId === choiceId);
+  if (!chosen) return { ok: false, sound: 'error' };
+
+  state.pendingSynthesis = null;
+  acquireSkill(state, chosen.skillId, chosen.rarity, 'synthesis');
+  ensurePendingLevelChoices(state);
+  return { ok: true, sound: 'loot' };
+}
+
 export function resolveChestSkill(state: GameState, decision: 'accept' | 'discard'): ActionResult {
   const reward = state.pendingChestSkill;
   if (!reward) return { ok: false, sound: 'error' };
   const tpl = getSkillTemplate(reward.skillId);
-  const rarityMeta = getRarityMeta(reward.rarity);
+  const rm = getRarityMeta(reward.rarity);
 
-  if (decision === 'discard') {
-    const xpGain = 14 + getRarityMeta(reward.rarity).rank * 6;
-    state.pendingChestSkill = null;
-    addLog(state, `分解宝箱技能【${tpl.name}】，转化为 +${xpGain} 探索经验！`, 'loot');
-    gainXp(state, xpGain);
-    return { ok: true, sound: 'loot' };
-  }
-
-  const arr = reward.kind === 'active' ? state.player.activeSkills : state.player.passiveSkills;
-  const maxSlots = reward.kind === 'active' ? MAX_ACTIVE_SKILLS : MAX_PASSIVE_SKILLS;
-
-  // Already owned -> fuse & upgrade!
-  if (reward.existingSlotIndex !== null && arr[reward.existingSlotIndex]) {
-    const eq = arr[reward.existingSlotIndex];
-    const lvGain = rarityMeta.upgradeLevels;
-    eq.level += lvGain;
-    if (isHigherRarity(reward.rarity, eq.rarity)) {
-      eq.rarity = reward.rarity;
-    }
-    state.pendingChestSkill = null;
-    addLog(
-      state,
-      `融合宝箱技能【${tpl.name}】！提升至 Lv.${eq.level}（${getRarityMeta(eq.rarity).name}）！`,
-      'skill'
-    );
-    ensurePendingLevelChoices(state);
-    return { ok: true, sound: 'skill' };
-  }
-
-  // Empty slot available -> equip immediately!
-  if (arr.length < maxSlots) {
-    arr.push({ skillId: reward.skillId, rarity: reward.rarity, level: 1 });
-    state.pendingChestSkill = null;
-    addLog(
-      state,
-      `装备宝箱掉落的${reward.kind === 'active' ? '主动' : '被动'}技能【${rarityMeta.name} · ${tpl.name}】！`,
-      'skill'
-    );
-    ensurePendingLevelChoices(state);
-    return { ok: true, sound: 'skill' };
-  }
-
-  // Slots full -> enter replace picker!
   state.pendingChestSkill = null;
-  state.pendingSkillReplace = {
-    source: 'chest',
-    kind: reward.kind,
-    skillId: reward.skillId,
-    rarity: reward.rarity,
-  };
-  return { ok: true, sound: 'skill' };
-}
-
-/**
- * Overwrites one of the 4 full skill slots (or cancels replacement).
- */
-export function confirmSkillReplace(state: GameState, slotIndex: number | null): ActionResult {
-  const pending = state.pendingSkillReplace;
-  if (!pending) return { ok: false, sound: 'error' };
-  const tpl = getSkillTemplate(pending.skillId);
-  const rarityMeta = getRarityMeta(pending.rarity);
-
-  if (slotIndex === null) {
-    state.pendingSkillReplace = null;
-    const bonusXp = 12 + rarityMeta.rank * 5;
-    addLog(state, `放弃替换【${tpl.name}】，转化为 +${bonusXp} 探索经验。`, 'info');
-    if (pending.source === 'levelup') {
-      finishOneLevelUp(state);
-    }
-    gainXp(state, bonusXp);
+  if (decision === 'discard') {
+    const xp = 10 + rm.rank * 5;
+    addLog(state, `分解宝箱技能【${rm.shortName}·${tpl.name}】，转化为 +${xp} 经验。`, 'loot');
+    gainXp(state, xp);
     return { ok: true, sound: 'loot' };
   }
 
-  const arr = pending.kind === 'active' ? state.player.activeSkills : state.player.passiveSkills;
-  if (slotIndex < 0 || slotIndex >= arr.length) return { ok: false, sound: 'error' };
+  acquireSkill(state, reward.skillId, reward.rarity, 'chest');
+  ensurePendingLevelChoices(state);
+  return { ok: true, sound: 'skill' };
+}
 
-  const oldTpl = getSkillTemplate(arr[slotIndex].skillId);
-  arr[slotIndex] = { skillId: pending.skillId, rarity: pending.rarity, level: 1 };
-  state.pendingSkillReplace = null;
+export function resolveBagOverflow(state: GameState, replaceBagUid: string | null): ActionResult {
+  const ov = state.pendingBagOverflow;
+  if (!ov) return { ok: false, sound: 'error' };
+  const tpl = getSkillTemplate(ov.skillId);
+  const rm = getRarityMeta(ov.rarity);
 
-  addLog(
-    state,
-    `用【${rarityMeta.name} · ${tpl.name}】覆盖了原槽位的【${oldTpl.name}】！`,
-    'skill'
-  );
-
-  if (pending.source === 'levelup') {
-    finishOneLevelUp(state);
-  } else {
-    ensurePendingLevelChoices(state);
+  state.pendingBagOverflow = null;
+  if (replaceBagUid === null) {
+    const xp = 8 + rm.rank * 4;
+    addLog(state, `技能背包已满，放弃【${rm.shortName}·${tpl.name}】转化为 +${xp} 经验。`, 'info');
+    if (ov.source === 'levelup') finishOneLevelUp(state);
+    gainXp(state, xp);
+    return { ok: true, sound: 'loot' };
   }
+
+  const idx = state.player.skillBag.findIndex((s) => s.uid === replaceBagUid);
+  if (idx >= 0) {
+    const old = state.player.skillBag[idx];
+    state.player.skillBag[idx] = { uid: nextUid(state, 'sk'), skillId: ov.skillId, rarity: ov.rarity };
+    addLog(
+      state,
+      `背包已满：用【${rm.shortName}·${tpl.name}】替换了【${getSkillTemplate(old.skillId).name}】。`,
+      'skill'
+    );
+  }
+  if (ov.source === 'levelup') finishOneLevelUp(state);
+  else ensurePendingLevelChoices(state);
   return { ok: true, sound: 'skill' };
 }
 
 // =========================================================================
-// Combat & Exploration Core
+// Combat Engine (All 72 Skills & Monster DEF)
 // =========================================================================
 
-function triggerClericSmitePassive(state: GameState): void {
-  const p = findPassive(state, 'cp_holy_smite');
-  if (!p) return;
-  const monsters = getRevealedMonsters(state);
-  if (monsters.length === 0) return;
-  const target = monsters[state.turn % monsters.length];
-  const dmg = Math.round(5 * skillPowerScale(p.level, p.rarity));
-  addLog(state, `被动【圣光护佑】惩戒 ${target.monster.name}，造成 ${dmg} 点伤害！`, 'skill');
-  damageMonster(state, target.tile, dmg, 'holy');
+function rollCritMult(state: GameState, seedOffset: number): number {
+  const crits = getPassivesByHook(state, 'crit_chance');
+  if (crits.length === 0) return 1;
+  let totalChance = 0;
+  for (const p of crits) {
+    totalChance += Math.min(65, Math.round(p.baseValue * p.utilityMult));
+  }
+  const rng = new SeededRNG(`${state.seed}::crit::T${state.turn}::${seedOffset}`);
+  return rng.next() * 100 < Math.min(80, totalChance) ? 1.6 : 1;
 }
 
-function triggerSpellEchoPassive(state: GameState): void {
-  const p = findPassive(state, 'mp_spell_echo');
-  if (!p) return;
-  const monsters = getRevealedMonsters(state);
-  if (monsters.length === 0) return;
-  const target = monsters[(state.turn + 1) % monsters.length];
-  const dmg = Math.round(5 * skillPowerScale(p.level, p.rarity));
-  addLog(state, `被动【法术共鸣】对 ${target.monster.name} 追加 ${dmg} 点奥术伤害！`, 'skill');
-  damageMonster(state, target.tile, dmg, 'skill');
+function triggerHealSmitePassives(state: GameState): void {
+  for (const p of getPassivesByHook(state, 'heal_smite')) {
+    const monsters = getRevealedMonsters(state);
+    if (monsters.length === 0) return;
+    const target = monsters[state.turn % monsters.length];
+    const dmg = Math.round(p.baseValue * p.utilityMult);
+    addLog(state, `被动【圣光护佑】惩戒 ${target.monster.name}，造成 ${dmg} 点穿透伤害！`, 'skill');
+    damageMonster(state, target.tile, dmg, 'holy', 'full');
+  }
+}
+
+function triggerSkillCastPassives(state: GameState): void {
+  for (const p of getPassivesByHook(state, 'spell_echo')) {
+    const monsters = getRevealedMonsters(state);
+    if (monsters.length > 0) {
+      const target = monsters[(state.turn + 1) % monsters.length];
+      const dmg = Math.round(p.baseValue * p.utilityMult);
+      addLog(state, `被动【法术共鸣】对 ${target.monster.name} 追加 ${dmg} 点伤害！`, 'skill');
+      damageMonster(state, target.tile, dmg, 'skill', 'half');
+    }
+  }
+  for (const p of getPassivesByHook(state, 'skill_shield')) {
+    const sh = Math.round(p.baseValue * p.utilityMult);
+    state.player.shield += sh;
+  }
 }
 
 function triggerPoisonOnAll(state: GameState, reason: string, extraBonus = 0): void {
@@ -820,7 +831,7 @@ function triggerPoisonOnAll(state: GameState, reason: string, extraBonus = 0): v
   for (const { tile, monster } of monsters) {
     if (monster.status.poison > 0 && monster.hp > 0) {
       totalTriggered++;
-      damageMonster(state, tile, monster.status.poison + extraBonus, 'poison');
+      damageMonster(state, tile, monster.status.poison + extraBonus, 'poison', 'full');
     }
   }
   if (totalTriggered > 0) {
@@ -848,21 +859,31 @@ function damageMonster(
   state: GameState,
   tile: Tile,
   rawDamage: number,
-  source: 'basic' | 'skill' | 'burn' | 'poison' | 'thorns' | 'holy'
-): boolean {
+  source: 'basic' | 'skill' | 'burn' | 'poison' | 'thorns' | 'holy',
+  pierce: 'none' | 'half' | 'full' = 'none'
+): { killed: boolean; dealt: number } {
   const m = tile.monster;
-  if (!m || m.hp <= 0) return false;
+  if (!m || m.hp <= 0) return { killed: false, dealt: 0 };
+
+  let effectiveDef = m.def;
+  if (m.status.armorBreak > 0) effectiveDef = Math.floor(effectiveDef * 0.5);
+  if (pierce === 'half') effectiveDef = Math.floor(effectiveDef * 0.5);
+  else if (pierce === 'full') effectiveDef = 0;
 
   let mult = 1;
   if (m.status.armorBreak > 0 && source !== 'poison' && source !== 'burn') {
-    mult *= 1.35;
+    mult *= 1.3;
   }
-  const frostShatter = findPassive(state, 'mp_frost_shatter');
-  if (frostShatter && m.status.frozen > 0 && (source === 'basic' || source === 'skill')) {
-    mult *= 1 + (30 + 18 * skillPowerScale(frostShatter.level, frostShatter.rarity)) / 100;
+  if (m.status.frozen > 0 && (source === 'basic' || source === 'skill')) {
+    for (const p of getPassivesByHook(state, 'frost_shatter')) {
+      mult *= 1 + (p.baseValue * p.utilityMult) / 100;
+    }
+  }
+  if (source === 'basic' || source === 'skill') {
+    mult *= rollCritMult(state, tile.row * 10 + tile.col);
   }
 
-  const dmg = Math.max(1, Math.round(rawDamage * mult));
+  const dmg = Math.max(1, Math.round(rawDamage * mult) - effectiveDef);
   m.hp = Math.max(0, m.hp - dmg);
 
   const colorMap: Record<typeof source, string> = {
@@ -880,19 +901,23 @@ function damageMonster(
     const hadBurn = m.status.burn > 0;
     state.monstersDefeated++;
 
-    addLog(state, `击败 ${m.isBoss ? '【Boss】' : ''}${m.name}，获得 +${m.epReward} 探索经验！`, 'loot');
-
-    // Passive: Warrior Lifesteal
-    const ls = findPassive(state, 'wp_lifesteal');
-    if (ls) {
-      const heal = Math.round(4 * skillPowerScale(ls.level, ls.rarity));
-      state.player.hp = Math.min(state.player.maxHp, state.player.hp + heal);
-      addLog(state, `被动【嗜血战意】回复 +${heal} 生命。`, 'skill');
+    let extraXp = 0;
+    for (const p of getPassivesByHook(state, 'kill_xp')) {
+      extraXp += Math.round(p.baseValue * p.utilityMult);
     }
+    const totalXp = m.epReward + extraXp;
+    addLog(state, `击败 ${m.isBoss ? '【Boss】' : ''}${m.name}，获得 +${totalXp} 探索经验！`, 'loot');
 
-    // Passive: Mage Ember Mana
-    const ember = findPassive(state, 'mp_ember_mana');
-    if (ember && hadBurn) {
+    for (const p of getPassivesByHook(state, 'kill_heal')) {
+      const heal = Math.round(p.baseValue * p.utilityMult);
+      state.player.hp = Math.min(state.player.maxHp, state.player.hp + heal);
+    }
+    for (const p of getPassivesByHook(state, 'kill_soul')) {
+      const heal = Math.round(p.baseValue * p.utilityMult);
+      state.player.hp = Math.min(state.player.maxHp, state.player.hp + heal);
+      gainMp(state, 1);
+    }
+    if (hadBurn && getPassivesByHook(state, 'ember_mana').length > 0) {
       gainMp(state, 2);
       addLog(state, `被动【余烬回收】回复 +2 魔力！`, 'skill');
     }
@@ -913,9 +938,7 @@ function damageMonster(
     tile.collected = true;
     tile.hasClue = false;
 
-    // Passive: Cleric Venom Spread on death
-    const spread = findPassive(state, 'cp_venom_spread');
-    if (spread && savedPoison > 0) {
+    if (savedPoison > 0 && getPassivesByHook(state, 'poison_spread').length > 0) {
       const others = getRevealedMonsters(state);
       if (others.length > 0) {
         const nextT = others[state.turn % others.length];
@@ -925,11 +948,11 @@ function damageMonster(
       }
     }
 
-    gainXp(state, m.epReward);
-    return true;
+    gainXp(state, totalXp);
+    return { killed: true, dealt: dmg };
   }
 
-  return false;
+  return { killed: false, dealt: dmg };
 }
 
 function revealTileInternal(state: GameState, tile: Tile, fromEffect = false): void {
@@ -938,9 +961,8 @@ function revealTileInternal(state: GameState, tile: Tile, fromEffect = false): v
   state.tilesFlipped++;
 
   let mpGain = 1;
-  const med = findPassive(state, 'mp_meditation');
-  if (med) {
-    mpGain += getRarityMeta(med.rarity).rank >= 4 || med.level >= 3 ? 2 : 1;
+  for (const p of getPassivesByHook(state, 'flip_mp')) {
+    mpGain += getRarityMeta(p.inst.rarity).rank >= 4 ? 2 : 1;
   }
   gainMp(state, mpGain);
 
@@ -953,25 +975,24 @@ function revealTileInternal(state: GameState, tile: Tile, fromEffect = false): v
     if (tile.hasClue) {
       const dist = captureOneTimeClue(state, tile);
       if (dist !== null) {
-        addLog(state, `空白石板亮起感应符文：最近隐藏怪物距离此格 ${dist} 格（翻出该怪后线索消失）。`, 'info');
+        addLog(state, `空白石板亮起感应符文：最近隐藏怪物距离此格 ${dist} 格（翻出该怪后消失）。`, 'info');
       }
     }
   } else if (tile.content === 'monster' && tile.monster) {
-    // Passive: Mage Chill Aura
-    if (findPassive(state, 'mp_chill_aura')) {
+    if (getPassivesByHook(state, 'chill_aura').length > 0) {
       tile.monster.countdown += 1;
     }
     addLog(
       state,
-      `翻出${tile.monster.isBoss ? '【本层 Boss】' : ''} ${tile.monster.name}（生命 ${tile.monster.hp} / 攻击 ${tile.monster.atk} / 倒计时 ${tile.monster.countdown}）`,
+      `翻出${tile.monster.isBoss ? '【本层 Boss】' : ''} ${tile.monster.name}（血 ${tile.monster.hp} / 攻 ${tile.monster.atk} / 防 ${tile.monster.def}）`,
       'enemy'
     );
   } else if (tile.content === 'key') {
-    addLog(state, `发现散落的【宝箱钥匙】！点击拾取用于开启技能宝箱。`, 'loot');
+    addLog(state, `发现【宝箱钥匙】！点击拾取用于开启技能宝箱。`, 'loot');
   } else if (tile.content === 'exit') {
     addLog(
       state,
-      state.exitUnlocked ? `发现已解除封印的下层石门！点击即可前往下一层。` : `发现下层石门，需先击败本层守关 Boss 才能解除封印。`,
+      state.exitUnlocked ? `发现已解除封印的下层石门！` : `发现下层石门，需先击败本层守关 Boss 解除封印。`,
       'system'
     );
   } else if (tile.content === 'chest') {
@@ -979,13 +1000,15 @@ function revealTileInternal(state: GameState, tile: Tile, fromEffect = false): v
   } else if (tile.content === 'spring') {
     addLog(state, `发现圣洁泉水！点击饮用回复生命与魔力。`, 'loot');
   } else if (tile.content === 'monument') {
-    addLog(state, `发现符文石碑！点击参悟获得大量探索经验。`, 'loot');
+    addLog(state, `发现符文石碑！点击参悟获得探索经验。`, 'loot');
   }
 
-  // Passive: Cleric Flip Poison
-  const flipPoison = findPassive(state, 'cp_flip_poison');
-  if (flipPoison) {
-    const bonus = Math.max(0, Math.round((skillPowerScale(flipPoison.level, flipPoison.rarity) - 1) * 2));
+  const flipPoisons = getPassivesByHook(state, 'flip_poison');
+  if (flipPoisons.length > 0) {
+    const bonus = flipPoisons.reduce(
+      (sum, p) => sum + Math.max(0, Math.round((p.utilityMult - 1) * 1.5)),
+      0
+    );
     triggerPoisonOnAll(state, fromEffect ? '石板震开触发蚀骨' : '翻开石板触发蚀骨', bonus);
   }
 
@@ -997,20 +1020,22 @@ function advanceRound(state: GameState): void {
   if (state.status !== 'playing') return;
   state.turn++;
 
-  const ember = findPassive(state, 'mp_ember_mana');
-  const burnExtra = ember ? Math.max(1, Math.round(1.5 * skillPowerScale(ember.level, ember.rarity))) : 0;
+  let burnExtra = 0;
+  for (const p of getPassivesByHook(state, 'ember_mana')) {
+    burnExtra += Math.max(1, Math.round(p.baseValue * p.utilityMult));
+  }
 
   const monsters = getRevealedMonsters(state);
   for (const { tile, monster } of monsters) {
     if (monster.status.burn > 0 && monster.hp > 0) {
       const burnDmg = 2 + monster.status.burn * 2 + burnExtra;
-      const died = damageMonster(state, tile, burnDmg, 'burn');
+      const res = damageMonster(state, tile, burnDmg, 'burn', 'full');
       monster.status.burn = Math.max(0, monster.status.burn - 1);
-      if (died) continue;
+      if (res.killed) continue;
     }
     if (monster.status.poison > 0 && monster.hp > 0) {
-      const died = damageMonster(state, tile, monster.status.poison, 'poison');
-      if (died) continue;
+      const res = damageMonster(state, tile, monster.status.poison, 'poison', 'full');
+      if (res.killed) continue;
     }
 
     if (monster.status.frozen > 0) {
@@ -1028,16 +1053,12 @@ function advanceRound(state: GameState): void {
     if (monster.status.weakened > 0) monster.status.weakened--;
   }
 
-  // Round-end passives
   if (state.status === 'playing') {
-    const ironSkin = findPassive(state, 'wp_iron_skin');
-    if (ironSkin) {
-      const sh = Math.max(2, Math.round(2.5 * skillPowerScale(ironSkin.level, ironSkin.rarity)));
-      state.player.shield += sh;
+    for (const p of getPassivesByHook(state, 'round_shield')) {
+      state.player.shield += Math.max(1, Math.round(p.baseValue * p.utilityMult));
     }
-    const vitality = findPassive(state, 'cp_blessed_vitality');
-    if (vitality) {
-      const heal = Math.max(2, Math.round(2.5 * skillPowerScale(vitality.level, vitality.rarity)));
+    for (const p of getPassivesByHook(state, 'round_heal')) {
+      const heal = Math.max(1, Math.round(p.baseValue * p.utilityMult));
       state.player.hp = Math.min(state.player.maxHp, state.player.hp + heal);
     }
   }
@@ -1053,17 +1074,12 @@ function advanceRound(state: GameState): void {
 
 function executeMonsterAttack(state: GameState, tile: Tile, monster: MonsterEntity): void {
   let incoming = monster.atk;
-  if (monster.status.weakened > 0) {
-    incoming = Math.max(1, Math.round(incoming * 0.65));
-  }
-  if (state.player.sanctuaryTurns > 0) {
-    incoming = Math.max(1, Math.round(incoming * 0.5));
-  }
-  if (state.player.guardTurns > 0) {
-    incoming = Math.max(1, Math.round(incoming * 0.5));
-  }
+  if (monster.status.weakened > 0) incoming = Math.max(1, Math.round(incoming * 0.65));
+  if (state.player.sanctuaryTurns > 0) incoming = Math.max(1, Math.round(incoming * 0.5));
+  if (state.player.guardTurns > 0) incoming = Math.max(1, Math.round(incoming * 0.5));
 
-  const afterDef = Math.max(1, incoming - state.player.def);
+  const effDef = getEffectiveDef(state);
+  const afterDef = Math.max(1, incoming - effDef);
   const hadShield = state.player.shield > 0;
 
   let hpLoss = afterDef;
@@ -1080,27 +1096,25 @@ function executeMonsterAttack(state: GameState, tile: Tile, monster: MonsterEnti
     'enemy'
   );
 
-  // Ice Barrier counter-freeze
   if (state.player.iceBarrierTurns > 0 && monster.hp > 0) {
     monster.status.frozen = Math.max(monster.status.frozen, 1);
     addFloat(state, tile.row, tile.col, '🧊反手冻结!', '#72efdd');
-    addLog(state, `寒冰护体触发：反手冻结 ${monster.name} 1 回合！`, 'skill');
   }
 
-  // Warrior Thorns passive
-  const thorns = findPassive(state, 'wp_thorns');
-  if (thorns && hadShield && monster.hp > 0) {
-    const dmg = Math.round(4 * skillPowerScale(thorns.level, thorns.rarity)) + state.player.def;
-    addLog(state, `被动【铁壁反震】对 ${monster.name} 反弹 ${dmg} 点伤害！`, 'skill');
-    damageMonster(state, tile, dmg, 'thorns');
+  if (hadShield && monster.hp > 0) {
+    for (const p of getPassivesByHook(state, 'thorns')) {
+      const dmg = Math.round(p.baseValue * p.utilityMult) + effDef;
+      addLog(state, `被动【铁壁反震】对 ${monster.name} 反弹 ${dmg} 点伤害！`, 'skill');
+      damageMonster(state, tile, dmg, 'thorns', 'full');
+    }
   }
 
   if (state.player.hp <= 0) {
     if (state.player.immortalShieldReady) {
       state.player.immortalShieldReady = false;
       state.player.hp = Math.max(10, Math.round(state.player.maxHp * 0.3));
-      state.player.shield += 15;
-      addLog(state, `🕊️ 【不朽圣契】生效！抵挡致命伤并恢复 30% 生命与 15 护盾！`, 'skill');
+      state.player.shield += 12;
+      addLog(state, `🕊️ 【不朽圣契】生效！抵挡致命伤并恢复 30% 生命！`, 'skill');
       return;
     }
     state.status = 'gameover';
@@ -1114,32 +1128,21 @@ export interface ActionResult {
   message?: string;
 }
 
-/**
- * Opens a class-specific skill chest for the active player's role (ready for multiplayer per-player drops).
- */
-export function openSkillChestForPlayer(state: GameState, extraLuck = 3.5): void {
+export function openSkillChestForPlayer(state: GameState, extraStageBonus = 1.6): void {
   const config = getActiveBalanceConfig();
   const rng = new SeededRNG(
     `${state.seed}::chest::F${state.floor}::C${state.chestsOpened}::N${state.nextLogId}`
   );
-  const pool = getRoleSkillPool(state.player.roleId);
-  const picked = rng.pick(pool);
-  const rarity = rollRarity(
-    rng,
-    state.player.level,
-    state.floor,
-    config,
-    extraLuck,
-    picked.minRarity ?? 'white'
+  const rarity = rollRarity(rng, state.player.level, state.floor, config, extraStageBonus);
+  const rank = RARITIES[rarity].rank;
+  const pool = getRoleSkillPool(state.player.roleId).filter(
+    (s) => s.minRarity === undefined || RARITIES[s.minRarity].rank <= rank
   );
-
-  const arr = picked.kind === 'active' ? state.player.activeSkills : state.player.passiveSkills;
-  const existingIdx = arr.findIndex((s) => s.skillId === picked.id);
+  const picked = rng.pick(pool.length > 0 ? pool : getRoleSkillPool(state.player.roleId));
 
   state.pendingChestSkill = {
     skillId: picked.id,
     rarity,
-    existingSlotIndex: existingIdx >= 0 ? existingIdx : null,
     kind: picked.kind,
   };
 }
@@ -1153,7 +1156,6 @@ export function clickTile(state: GameState, row: number, col: number): ActionRes
   const tile = state.grid[row]?.[col];
   if (!tile) return { ok: false, sound: 'error' };
 
-  // Case 1: Unflipped tile
   if (!tile.revealed) {
     const k = tileKey(row, col);
     const reachable = getReachableTileKeys(state);
@@ -1171,31 +1173,50 @@ export function clickTile(state: GameState, row: number, col: number): ActionRes
     return { ok: true, sound: 'flip' };
   }
 
-  // Case 2: Revealed alive monster -> Basic Attack
   if (tile.content === 'monster' && tile.monster && tile.monster.hp > 0) {
     const atk = getEffectiveAtk(state);
-    addLog(state, `普攻 ${tile.monster.name}，造成 ${atk} 点基础伤害。`, 'player');
+    const m = tile.monster;
 
-    // Passive: Mage Pyromania & Cleric Toxic Touch on basic attack
-    const pyro = findPassive(state, 'mp_pyromania');
-    if (pyro) {
-      tile.monster.status.burn += Math.max(1, Math.round(skillPowerScale(pyro.level, pyro.rarity)));
+    for (const p of getPassivesByHook(state, 'basic_shield')) {
+      state.player.shield += Math.max(1, Math.round(p.baseValue * p.utilityMult));
     }
-    const toxic = findPassive(state, 'cp_toxic_touch');
-    if (toxic) {
-      tile.monster.status.poison += Math.max(
-        1,
-        Math.round(1.5 * skillPowerScale(toxic.level, toxic.rarity))
-      );
+    if (getPassivesByHook(state, 'basic_armor_break').length > 0) {
+      m.status.armorBreak = Math.max(m.status.armorBreak, 2);
+    }
+    for (const p of getPassivesByHook(state, 'basic_burn')) {
+      m.status.burn += Math.max(1, Math.round(p.baseValue * p.utilityMult));
+    }
+    for (const p of getPassivesByHook(state, 'basic_poison')) {
+      m.status.poison += Math.max(1, Math.round(p.baseValue * p.utilityMult));
+    }
+    if (m.status.poison > 0 && getPassivesByHook(state, 'poison_weaken').length > 0) {
+      m.status.weakened = Math.max(m.status.weakened, 2);
+    }
+    for (const p of getPassivesByHook(state, 'basic_freeze')) {
+      const rng = new SeededRNG(`${state.seed}::frz::T${state.turn}::${row}_${col}`);
+      if (rng.next() * 100 < Math.min(75, Math.round(p.baseValue * p.utilityMult))) {
+        m.status.frozen = Math.max(m.status.frozen, 1);
+      }
     }
 
-    const killed = damageMonster(state, tile, atk, 'basic');
+    const res = damageMonster(state, tile, atk, 'basic', 'none');
+    addLog(state, `普攻 ${m.name}（目标防御 ${m.def}），造成 ${res.dealt} 点伤害。`, 'player');
     gainMp(state, 1);
 
-    const killChain = findPassive(state, 'wp_kill_chain');
-    if (killed && killChain) {
+    // Passive: basic splash
+    for (const p of getPassivesByHook(state, 'basic_splash')) {
+      const others = getRevealedMonsters(state).filter((x) => x.tile !== tile);
+      if (others.length > 0) {
+        const sp = others[state.turn % others.length];
+        const spDmg = Math.max(1, Math.round(atk * Math.min(1, p.baseValue * p.utilityMult)));
+        damageMonster(state, sp.tile, spDmg, 'skill', 'none');
+      }
+    }
+
+    const killChains = getPassivesByHook(state, 'kill_chain');
+    if (res.killed && killChains.length > 0) {
       shatterAdjacentTile(state, row, col);
-      const extraMp = Math.round(skillPowerScale(killChain.level, killChain.rarity)) >= 2 ? 2 : 1;
+      const extraMp = getRarityMeta(killChains[0].inst.rarity).rank >= 4 ? 2 : 1;
       gainMp(state, extraMp);
       addLog(state, `被动【斩杀连动】触发：不触发怪物回合，震开邻板并回 +${extraMp} 魔力！`, 'skill');
     } else {
@@ -1204,16 +1225,14 @@ export function clickTile(state: GameState, row: number, col: number): ActionRes
     return { ok: true, sound: 'hit' };
   }
 
-  // Case 3: Key pickup
   if (tile.content === 'key' && !tile.collected) {
     tile.collected = true;
     state.keys += 1;
     addFloat(state, row, col, '+1 钥匙 🔑', '#ffd166');
-    addLog(state, `拾取【神庙钥匙 ×1】（当前持有 ${state.keys} 把）。`, 'loot');
+    addLog(state, `拾取【宝箱钥匙 ×1】（当前持有 ${state.keys} 把）。`, 'loot');
     return { ok: true, sound: 'loot' };
   }
 
-  // Case 4: Locked Skill Chest -> requires 1 Key + consumes 1 Turn -> drops a Class Skill!
   if (tile.content === 'chest' && !tile.collected) {
     if (state.keys <= 0) {
       addLog(state, `宝箱已上锁，需要消耗 1 把钥匙才能打开！`, 'system');
@@ -1224,24 +1243,19 @@ export function clickTile(state: GameState, row: number, col: number): ActionRes
     tile.collected = true;
     state.chestsOpened++;
 
-    openSkillChestForPlayer(state, 3.5);
+    openSkillChestForPlayer(state, 1.6);
     const pending = state.pendingChestSkill!;
     const tpl = getSkillTemplate(pending.skillId);
-    const rMeta = getRarityMeta(pending.rarity);
-    addFloat(state, row, col, `${tpl.icon} ${tpl.name}`, rMeta.color);
-    addLog(
-      state,
-      `消耗 1 把钥匙与 1 回合开启宝箱，掉落【${rMeta.name} · ${tpl.name}】！`,
-      'loot'
-    );
+    const rm = getRarityMeta(pending.rarity);
+    addFloat(state, row, col, `${tpl.icon} ${tpl.name}`, rm.color);
+    addLog(state, `消耗 1 把钥匙与 1 回合开启宝箱，掉落【${rm.name} · ${tpl.name}】！`, 'loot');
     advanceRound(state);
     return { ok: true, sound: 'loot' };
   }
 
-  // Case 5: Healing Spring
   if (tile.content === 'spring' && !tile.collected) {
     tile.collected = true;
-    const heal = tile.healAmount ?? 20;
+    const heal = tile.healAmount ?? 16;
     const before = state.player.hp;
     state.player.hp = Math.min(state.player.maxHp, state.player.hp + heal);
     const actual = state.player.hp - before;
@@ -1251,17 +1265,15 @@ export function clickTile(state: GameState, row: number, col: number): ActionRes
     return { ok: true, sound: 'loot' };
   }
 
-  // Case 6: Ancient Monument (grants Exploration XP!)
   if (tile.content === 'monument' && !tile.collected) {
     tile.collected = true;
-    const xp = tile.epAmount ?? 16;
+    const xp = tile.epAmount ?? 14;
     addFloat(state, row, col, `+${xp} 经验`, '#e9c46a');
     addLog(state, `参悟符文石碑：获得 +${xp} 探索经验！`, 'loot');
     gainXp(state, xp);
     return { ok: true, sound: 'loot' };
   }
 
-  // Case 7: Exit Portal (unlocked automatically once the floor's Boss is defeated!)
   if (tile.content === 'exit') {
     if (!state.exitUnlocked) {
       addLog(state, `下层石门被本层 Boss 封印，请先击败本层守关 Boss 解除封印！`, 'system');
@@ -1299,37 +1311,26 @@ export function descendNextFloor(state: GameState, targetFloor?: number): Action
   state.entranceCol = entranceCol;
   state.grid = grid;
 
-  const heal = Math.round(state.player.maxHp * 0.15);
+  const heal = Math.round(state.player.maxHp * 0.12);
   state.player.hp = Math.min(state.player.maxHp, state.player.hp + heal);
   gainMp(state, 2);
 
-  // Floor-entry passives
-  const bulwark = findPassive(state, 'wp_bulwark');
-  if (bulwark) {
-    const sh = Math.round(14 * skillPowerScale(bulwark.level, bulwark.rarity));
-    state.player.shield += sh;
-    addLog(state, `被动【磐石庇佑】生效：获得 +${sh} 开局护盾！`, 'skill');
+  for (const p of getPassivesByHook(state, 'floor_shield')) {
+    state.player.shield += Math.round(p.baseValue * p.utilityMult);
   }
-  const grace = findPassive(state, 'cp_guardian_grace');
-  if (grace) {
-    const sh = Math.round(12 * skillPowerScale(grace.level, grace.rarity));
-    state.player.shield += sh;
+  for (const p of getPassivesByHook(state, 'floor_grace')) {
+    state.player.shield += Math.round(p.baseValue * p.utilityMult);
     gainMp(state, 2);
-    addLog(state, `被动【圣盾恩典】生效：获得 +${sh} 护盾与 +2 魔力！`, 'skill');
+  }
+  if (getPassivesByHook(state, 'arcane_shell').length > 0) {
+    gainMp(state, 2);
   }
 
   theme.hooks?.onFloorGenerated?.(state, new SeededRNG(`${state.seed}::hook::F${state.floor}`));
-  addLog(
-    state,
-    `踏入【${theme.name}】第 ${state.floor}/${state.maxFloors} 层（高品质技能掉率已提升！），回复 ${heal} 点生命。`,
-    'system'
-  );
+  addLog(state, `踏入【${theme.name}】第 ${state.floor}/${state.maxFloors} 层，回复 ${heal} 点生命。`, 'system');
   return { ok: true, sound: 'descend' };
 }
 
-/**
- * Casts an equipped active skill from slot 0..3 (Hotkeys Q / W / E / R).
- */
 export function castActiveSkill(
   state: GameState,
   slotIndex: number,
@@ -1344,14 +1345,20 @@ export function castActiveSkill(
   const eq = state.player.activeSkills[slotIndex];
   if (!eq) return { ok: false, sound: 'error', message: '该技能槽为空' };
   const tpl = getSkillTemplate(eq.skillId);
+  const eff = tpl.active;
+  if (!eff) return { ok: false, sound: 'error' };
 
   if (state.player.mp < tpl.cost) {
     addLog(state, `魔力不足，释放【${tpl.name}】需要 ${tpl.cost} 点魔力。`, 'system');
     return { ok: false, sound: 'error', message: `需要 ${tpl.cost} 点魔力` };
   }
+  if (eff.selfHpCost && state.player.hp <= eff.selfHpCost) {
+    return { ok: false, sound: 'error', message: `生命值需大于 ${eff.selfHpCost}` };
+  }
 
-  const scale = skillPowerScale(eq.level, eq.rarity);
+  const rm = getRarityMeta(eq.rarity);
   const atk = getEffectiveAtk(state);
+  const def = getEffectiveDef(state);
   const spellBonus = state.player.nextSpellBonus;
   let consumedSpellBonus = false;
   let skipRoundTick = !tpl.endsTurn;
@@ -1366,94 +1373,51 @@ export function castActiveSkill(
     }
 
     state.player.mp -= tpl.cost;
-    let killed = false;
+    const m = tile.monster;
+    let rawDmg = 0;
 
-    switch (tpl.id) {
-      case 'w_slash': {
-        const pct = 1.35 + (eq.level - 1) * 0.15;
-        const dmg = Math.round(atk * pct + 4 * scale + spellBonus);
-        consumedSpellBonus = true;
-        addLog(state, `释放【⚔️破阵斩】对 ${tile.monster.name} 造成 ${dmg} 点伤害！`, 'skill');
-        killed = damageMonster(state, tile, dmg, 'skill');
-        break;
+    if (eff.mode === 'detonate_poison') {
+      const mult = 1.7 + 0.55 * rm.utilityMult;
+      rawDmg = Math.round(m.status.poison * mult + atk + spellBonus);
+      m.status.poison = 0;
+      consumedSpellBonus = true;
+    } else if (eff.mode === 'detonate_burn') {
+      const mult = 2.2 + 0.65 * rm.utilityMult;
+      rawDmg = Math.round(m.status.burn * mult + atk + spellBonus);
+      m.status.burn = 0;
+      consumedSpellBonus = true;
+    } else {
+      const f = computeAtkFormula(eq.rarity, eff.baseFlat ?? 2, eff.ratioScale ?? 1.0);
+      rawDmg = atk * f.ratio + f.flat + spellBonus;
+      if (eff.shieldDmgRatio) {
+        const sr = rm.rank <= 1 ? 0.5 : rm.rank <= 3 ? 0.9 : 1.4;
+        rawDmg = atk + state.player.shield * sr + Math.round((eff.baseFlat ?? 2) * rm.flatBonus) + spellBonus;
       }
-      case 'w_shield_bash': {
-        const dmg = Math.round(atk + state.player.shield * 0.9 + 5 * scale + spellBonus);
-        consumedSpellBonus = true;
-        tile.monster.countdown += 1;
-        addLog(state, `释放【🔨盾牌猛击】造成 ${dmg} 点伤害，目标倒计时 +1！`, 'skill');
-        killed = damageMonster(state, tile, dmg, 'skill');
-        break;
-      }
-      case 'w_heavy_cleave': {
-        const dmg = Math.round(atk * 1.7 + 7 * scale + spellBonus);
-        consumedSpellBonus = true;
-        tile.monster.status.armorBreak = Math.max(tile.monster.status.armorBreak, 2);
-        addLog(state, `释放【🪓裂地重斩】造成 ${dmg} 点爆发伤害并破甲！`, 'skill');
-        killed = damageMonster(state, tile, dmg, 'skill');
-        break;
-      }
-      case 'w_execute': {
-        const isLow = tile.monster.hp <= tile.monster.maxHp * 0.5;
-        const baseDmg = atk * 1.6 + 10 * scale + spellBonus;
-        const dmg = Math.round(isLow ? baseDmg * 2 : baseDmg);
-        consumedSpellBonus = true;
-        addLog(
-          state,
-          `释放【🗡️断罪处决】${isLow ? '触发双倍斩杀！' : ''}造成 ${dmg} 点毁灭伤害！`,
-          'skill'
-        );
-        killed = damageMonster(state, tile, dmg, 'skill');
-        break;
-      }
-      case 'm_arcane_bolt': {
-        const dmg = Math.round(atk + 7 * scale + spellBonus);
-        consumedSpellBonus = true;
-        addLog(state, `释放【✨奥术飞弹】对 ${tile.monster.name} 造成 ${dmg} 点法术伤害！`, 'skill');
-        killed = damageMonster(state, tile, dmg, 'skill');
-        break;
-      }
-      case 'm_frostbolt': {
-        const dmg = Math.round(atk + 5 * scale + spellBonus);
-        const turns = getRarityMeta(eq.rarity).rank >= 4 ? 3 : 2;
-        consumedSpellBonus = true;
-        tile.monster.status.frozen = Math.max(tile.monster.status.frozen, turns);
-        addLog(state, `释放【❄️寒冰箭】造成 ${dmg} 点伤害并冰冻 ${turns} 回合！`, 'skill');
-        killed = damageMonster(state, tile, dmg, 'skill');
-        break;
-      }
-      case 'c_holy_smite': {
-        const dmg = Math.round(atk + 7 * scale + spellBonus);
-        const heal = Math.round(5 * scale);
-        consumedSpellBonus = true;
-        state.player.hp = Math.min(state.player.maxHp, state.player.hp + heal);
-        addLog(state, `释放【☀️圣光裁决】造成 ${dmg} 点圣光伤害并回复 ${heal} 生命！`, 'skill');
-        killed = damageMonster(state, tile, dmg, 'holy');
-        break;
-      }
-      case 'c_venom_curse': {
-        const stacks = Math.round(4 * scale);
-        tile.monster.status.poison += stacks;
-        tile.monster.status.weakened = Math.max(tile.monster.status.weakened, 2);
-        tile.monster.countdown += 1;
-        addFloat(state, targetRow, targetCol, `+${stacks}☠️ 虚弱`, '#80ed99');
-        addLog(state, `释放【☠️毒藤诅咒】施加 ${stacks} 层中毒、虚弱 2 轮且倒计时 +1！`, 'skill');
-        break;
-      }
-      case 'c_toxic_detonate': {
-        const mult = 2.2 + 0.4 * scale;
-        const stacks = tile.monster.status.poison;
-        const dmg = Math.round(stacks * mult + atk + spellBonus);
-        consumedSpellBonus = true;
-        tile.monster.status.poison = 0;
-        addLog(state, `释放【💣剧毒引爆】引爆 ${stacks} 层毒素，造成 ${dmg} 点剧毒爆发！`, 'skill');
-        killed = damageMonster(state, tile, dmg, 'poison');
-        break;
-      }
+      if (eff.executeBonus && m.hp <= m.maxHp * 0.5) rawDmg *= eff.executeBonus;
+      if (eff.frozenDouble && m.status.frozen > 0) rawDmg *= 2;
+      consumedSpellBonus = true;
     }
 
-    const killChain = findPassive(state, 'wp_kill_chain');
-    if (killed && killChain) {
+    if (eff.armorBreakTurns) m.status.armorBreak = Math.max(m.status.armorBreak, eff.armorBreakTurns);
+    if (eff.weakenTurns) m.status.weakened = Math.max(m.status.weakened, eff.weakenTurns);
+    if (eff.delayCd) m.countdown += eff.delayCd;
+    if (eff.freezeTurns) {
+      const ft = rm.rank >= 4 ? eff.freezeTurns + 1 : eff.freezeTurns;
+      m.status.frozen = Math.max(m.status.frozen, ft);
+    }
+    if (eff.burnStacks) m.status.burn += eff.burnStacks;
+    if (eff.poisonStacks) m.status.poison += Math.round(eff.poisonStacks * rm.flatBonus);
+
+    const res = damageMonster(state, tile, rawDmg, 'skill', eff.pierce ?? 'none');
+    if (eff.healFlat) {
+      state.player.hp = Math.min(state.player.maxHp, state.player.hp + Math.round(eff.healFlat * rm.flatBonus));
+    }
+    if (eff.lifestealPct && res.dealt > 0) {
+      state.player.hp = Math.min(state.player.maxHp, state.player.hp + Math.round(res.dealt * eff.lifestealPct));
+    }
+    addLog(state, `释放【${rm.shortName}·${tpl.icon}${tpl.name}】对 ${m.name} 造成 ${res.dealt} 点伤害！`, 'skill');
+
+    if (res.killed && getPassivesByHook(state, 'kill_chain').length > 0) {
       shatterAdjacentTile(state, targetRow, targetCol);
       skipRoundTick = true;
       addLog(state, `被动【斩杀连动】触发：不触发怪物攻击回合！`, 'skill');
@@ -1463,156 +1427,86 @@ export function castActiveSkill(
       return { ok: false, sound: 'error', message: '请选择目标石板' };
     }
     state.player.mp -= tpl.cost;
+    const f = computeAtkFormula(eq.rarity, eff.baseFlat ?? 3, eff.ratioScale ?? 1.0);
+    const rawDmg = Math.round(atk * f.ratio + f.flat + spellBonus);
+    consumedSpellBonus = true;
 
-    if (tpl.id === 'm_fireball') {
-      const dmg = Math.round(atk * 1.2 + 8 * scale + spellBonus);
-      consumedSpellBonus = true;
-      const targets = [
-        [targetRow, targetCol],
-        [targetRow - 1, targetCol],
-        [targetRow + 1, targetCol],
-        [targetRow, targetCol - 1],
-        [targetRow, targetCol + 1],
-      ];
-      let hits = 0;
-      let flipped = 0;
-      for (const [r, c] of targets) {
-        const t = state.grid[r]?.[c];
-        if (!t) continue;
-        if (!t.revealed) {
-          revealTileInternal(state, t, true);
-          flipped++;
-        }
-        if (t.content === 'monster' && t.monster && t.monster.hp > 0) {
-          t.monster.status.burn += 2;
-          damageMonster(state, t, dmg, 'skill');
-          hits++;
-        }
+    const coords = [
+      [targetRow, targetCol],
+      [targetRow - 1, targetCol],
+      [targetRow + 1, targetCol],
+      [targetRow, targetCol - 1],
+      [targetRow, targetCol + 1],
+    ];
+    let hits = 0;
+    for (const [r, c] of coords) {
+      const t = state.grid[r]?.[c];
+      if (!t) continue;
+      if (!t.revealed) revealTileInternal(state, t, true);
+      if (t.content === 'monster' && t.monster && t.monster.hp > 0) {
+        if (eff.burnStacks) t.monster.status.burn += eff.burnStacks;
+        if (eff.poisonStacks) t.monster.status.poison += Math.round(eff.poisonStacks * rm.flatBonus);
+        if (eff.armorBreakTurns) t.monster.status.armorBreak = Math.max(t.monster.status.armorBreak, eff.armorBreakTurns);
+        damageMonster(state, t, rawDmg, 'skill', eff.pierce ?? 'half');
+        hits++;
       }
-      addLog(state, `释放【🔥爆裂火球】炸开 ${flipped} 块石板，命中 ${hits} 只怪物并挂灼烧！`, 'skill');
     }
+    addLog(state, `释放【${rm.shortName}·${tpl.icon}${tpl.name}】轰击十字区域，命中 ${hits} 只怪物！`, 'skill');
   } else {
-    // Non-targeted skills
+    // Non-targeted AOE or Self-Buff
     state.player.mp -= tpl.cost;
+    if (eff.selfHpCost) state.player.hp -= eff.selfHpCost;
 
-    switch (tpl.id) {
-      case 'w_raise_shield': {
-        const sh = Math.round(12 * scale) + state.player.def * 2;
-        state.player.shield += sh;
-        state.player.guardTurns = Math.max(state.player.guardTurns, 1);
-        addLog(state, `释放【🛡️举盾坚守】获得 +${sh} 护盾，本轮受伤害减半！`, 'skill');
-        break;
-      }
-      case 'w_blood_fury': {
-        if (state.player.hp <= 5) {
-          state.player.mp += tpl.cost;
-          return { ok: false, sound: 'error', message: '生命值不足 6，无法释放' };
+    if (eff.shieldFlat) {
+      const defMult = eff.defShieldBase ? (rm.rank <= 1 ? 1 : rm.rank <= 3 ? 2 : 3) : 0;
+      state.player.shield += Math.round(eff.shieldFlat * rm.flatBonus) + def * defMult;
+    }
+    if (eff.healFlat) {
+      state.player.hp = Math.min(state.player.maxHp, state.player.hp + Math.round(eff.healFlat * rm.flatBonus));
+    }
+    if (eff.mpGain) gainMp(state, eff.mpGain);
+    if (eff.guard) state.player.guardTurns = Math.max(state.player.guardTurns, 1);
+    if (eff.sanctuary) state.player.sanctuaryTurns = Math.max(state.player.sanctuaryTurns, 1);
+    if (eff.iceBarrier) state.player.iceBarrierTurns = Math.max(state.player.iceBarrierTurns, 2);
+    if (eff.immortal) state.player.immortalShieldReady = true;
+    if (eff.atkBuffBase) {
+      state.player.furyBuffTurns = 3;
+      state.player.furyAtkBonus = Math.round(eff.atkBuffBase * rm.utilityMult);
+    }
+    if (eff.nextSpellBonusBase) {
+      state.player.nextSpellBonus += Math.round(eff.nextSpellBonusBase * rm.flatBonus);
+    }
+
+    if (eff.mode === 'aoe_dmg') {
+      const f = computeAtkFormula(eq.rarity, eff.baseFlat ?? 2, eff.ratioScale ?? 0.8);
+      const rawDmg = Math.round(atk * f.ratio + f.flat + spellBonus);
+      consumedSpellBonus = true;
+      const monsters = getRevealedMonsters(state);
+      for (const { tile, monster } of monsters) {
+        if (eff.freezeTurns) {
+          const ft = rm.rank >= 3 ? eff.freezeTurns + 1 : eff.freezeTurns;
+          monster.status.frozen = Math.max(monster.status.frozen, ft);
         }
-        const atkBonus = Math.round(4 * scale);
-        state.player.hp -= 5;
-        state.player.furyBuffTurns = 3;
-        state.player.furyAtkBonus = atkBonus;
-        gainMp(state, 2);
-        addLog(state, `释放【💢浴血狂袭】3 轮内攻击 +${atkBonus}，回复 2 魔力！`, 'skill');
-        break;
-      }
-      case 'w_whirlwind': {
-        const dmg = Math.round(atk * 1.15 + 6 * scale + spellBonus);
-        consumedSpellBonus = true;
-        const monsters = getRevealedMonsters(state);
-        for (const { tile } of monsters) {
-          damageMonster(state, tile, dmg, 'skill');
+        if (eff.burnStacks) monster.status.burn += eff.burnStacks;
+        if (eff.poisonStacks) monster.status.poison += Math.round(eff.poisonStacks * rm.flatBonus);
+        if (eff.weakenTurns) monster.status.weakened = Math.max(monster.status.weakened, eff.weakenTurns);
+        if (eff.delayCd) monster.countdown += eff.delayCd;
+        if ((eff.baseFlat ?? 0) > 0) {
+          damageMonster(state, tile, rawDmg, 'skill', eff.pierce ?? 'none');
         }
-        addLog(state, `释放【🌀旋风利刃】横扫全场 ${monsters.length} 只怪物，每只造成 ${dmg} 点伤害！`, 'skill');
-        break;
       }
-      case 'm_frost_nova': {
-        const dmg = Math.round(6 * scale + spellBonus);
-        const turns = getRarityMeta(eq.rarity).rank >= 3 ? 2 : 1;
-        consumedSpellBonus = true;
-        const monsters = getRevealedMonsters(state);
-        for (const { tile, monster } of monsters) {
-          monster.status.frozen = Math.max(monster.status.frozen, turns);
-          damageMonster(state, tile, dmg, 'skill');
-        }
-        addLog(state, `释放【🌨️霜环新星】冻结全场 ${monsters.length} 只怪物 ${turns} 回合！`, 'skill');
-        break;
-      }
-      case 'm_flame_storm': {
-        const dmg = Math.round(atk + 7 * scale + spellBonus);
-        consumedSpellBonus = true;
-        const monsters = getRevealedMonsters(state);
-        for (const { tile, monster } of monsters) {
-          monster.status.burn += 2;
-          damageMonster(state, tile, dmg, 'skill');
-        }
-        addLog(state, `释放【☄️烈焰风暴】灼烧全场 ${monsters.length} 只怪物，造成 ${dmg} 点伤害！`, 'skill');
-        break;
-      }
-      case 'm_ice_barrier': {
-        const sh = Math.round(12 * scale);
-        state.player.shield += sh;
-        state.player.iceBarrierTurns = 2;
-        addLog(state, `释放【🧊寒冰护体】获得 +${sh} 护盾，2 轮内反手冻结攻击者！`, 'skill');
-        break;
-      }
-      case 'm_mana_surge': {
-        const bonus = Math.round(8 * scale);
-        gainMp(state, 4);
-        state.player.nextSpellBonus += bonus;
-        addLog(state, `释放【🔮奥术涌流】回复 4 魔力，下一次伤害技能额外 +${bonus} 伤害！`, 'skill');
-        break;
-      }
-      case 'c_heal': {
-        const heal = Math.round(14 * scale);
-        const before = state.player.hp;
-        state.player.hp = Math.min(state.player.maxHp, state.player.hp + heal);
-        addLog(state, `释放【💚圣光愈合】回复 ${state.player.hp - before} 点生命！`, 'skill');
-        triggerClericSmitePassive(state);
-        break;
-      }
-      case 'c_divine_aegis': {
-        const sh = Math.round(15 * scale);
-        const dmg = Math.round(6 * scale + spellBonus);
-        consumedSpellBonus = true;
-        state.player.shield += sh;
-        state.player.sanctuaryTurns = 1;
-        const monsters = getRevealedMonsters(state);
-        for (const { tile } of monsters) {
-          damageMonster(state, tile, dmg, 'holy');
-        }
-        addLog(state, `释放【✨神圣庇护】获得 +${sh} 护盾，打击 ${monsters.length} 只怪物且本轮怪物伤害减半！`, 'skill');
-        triggerClericSmitePassive(state);
-        break;
-      }
-      case 'c_plague_spread': {
-        const stacks = Math.round(3 * scale);
-        const monsters = getRevealedMonsters(state);
-        for (const { tile, monster } of monsters) {
-          monster.status.poison += stacks;
-          addFloat(state, tile.row, tile.col, `+${stacks}☠️`, '#80ed99');
-        }
-        addLog(state, `释放【🧪瘟疫扩散】使全场 ${monsters.length} 只怪物叠加 ${stacks} 层中毒！`, 'skill');
+      if (eff.poisonStacks) {
         triggerPoisonOnAll(state, '瘟疫爆发');
-        break;
       }
-      case 'c_immortal_vow': {
-        const sh = Math.round(22 * scale);
-        state.player.shield += sh;
-        state.player.immortalShieldReady = true;
-        addLog(state, `释放【🕊️不朽圣契】获得 +${sh} 护盾并附加一次免死圣契！`, 'skill');
-        triggerClericSmitePassive(state);
-        break;
-      }
+      addLog(state, `释放【${rm.shortName}·${tpl.icon}${tpl.name}】覆盖全场 ${monsters.length} 只怪物！`, 'skill');
+    } else {
+      addLog(state, `释放【${rm.shortName}·${tpl.icon}${tpl.name}】！`, 'skill');
     }
   }
 
-  if (consumedSpellBonus && spellBonus > 0) {
-    state.player.nextSpellBonus = 0;
-  }
-
-  // Passive: Mage Spell Echo
-  triggerSpellEchoPassive(state);
+  if (consumedSpellBonus && spellBonus > 0) state.player.nextSpellBonus = 0;
+  if (eff.isHealOrShield) triggerHealSmitePassives(state);
+  triggerSkillCastPassives(state);
 
   if (!skipRoundTick) {
     advanceRound(state);
@@ -1633,7 +1527,7 @@ export function applyLiveCheat(state: GameState, cmd: LiveCheatCommand): void {
       break;
     case 'add_keys':
       state.keys += val;
-      addLog(state, `[修改器] 获得 +${val} 把神庙钥匙（当前 ${state.keys} 把）！`, 'system');
+      addLog(state, `[修改器] 获得 +${val} 把钥匙！`, 'system');
       break;
     case 'add_ep':
       addLog(state, `[修改器] 获得 +${val} 探索经验！`, 'system');
@@ -1641,11 +1535,11 @@ export function applyLiveCheat(state: GameState, cmd: LiveCheatCommand): void {
       break;
     case 'add_atk':
       state.player.atk += val;
-      addLog(state, `[修改器] 攻击力 +${val}（当前 ${state.player.atk}）！`, 'system');
+      addLog(state, `[修改器] 攻击力 +${val}！`, 'system');
       break;
     case 'add_def':
       state.player.def += val;
-      addLog(state, `[修改器] 护甲 +${val}（当前 ${state.player.def}）！`, 'system');
+      addLog(state, `[修改器] 防御力 +${val}！`, 'system');
       break;
     case 'kill_all_monsters': {
       let count = 0;
@@ -1654,7 +1548,7 @@ export function applyLiveCheat(state: GameState, cmd: LiveCheatCommand): void {
           const t = state.grid[r][c];
           if (t.content === 'monster' && t.monster && t.monster.hp > 0) {
             t.revealed = true;
-            damageMonster(state, t, 99999, 'skill');
+            damageMonster(state, t, 99999, 'skill', 'full');
             count++;
           }
         }
@@ -1676,15 +1570,15 @@ export function applyLiveCheat(state: GameState, cmd: LiveCheatCommand): void {
       addLog(state, `[修改器] 已传送至第 ${state.floor} 层！`, 'system');
       break;
     case 'force_level_up':
-      addLog(state, `[修改器] 立刻提升 ${val} 级并触发升级三选一！`, 'system');
+      addLog(state, `[修改器] 立刻提升 ${val} 级！`, 'system');
       for (let i = 0; i < val; i++) {
         gainXp(state, state.player.xpToNext - state.player.xp);
       }
       break;
     case 'grant_skill_chest':
       state.chestsOpened++;
-      openSkillChestForPlayer(state, 4.0);
-      addLog(state, `[修改器] 立刻开启 1 个高幸运职业技能宝箱！`, 'system');
+      openSkillChestForPlayer(state, 2.5);
+      addLog(state, `[修改器] 立刻开启 1 个职业技能宝箱！`, 'system');
       break;
   }
 }

@@ -23,16 +23,18 @@ function instantiateMonster(
   const modeAtkMult = mode === 'coop' ? 1.25 : 1;
   const hpMult = (isBoss ? config.bossHpMult : config.monsterHpMult) * modeHpMult;
   const atkMult = (isBoss ? config.bossAtkMult : config.monsterAtkMult) * modeAtkMult;
+  const defMult = isBoss ? config.bossDefMult : config.monsterDefMult;
 
-  const hp = Math.max(4, Math.round((tpl.baseHp + (floor - 1) * tpl.hpPerFloor) * hpMult));
+  const hp = Math.max(5, Math.round((tpl.baseHp + (floor - 1) * tpl.hpPerFloor) * hpMult));
   const atk = Math.max(1, Math.round((tpl.baseAtk + (floor - 1) * tpl.atkPerFloor) * atkMult));
+  const def = Math.max(0, Math.round((tpl.baseDef + (floor - 1) * tpl.defPerFloor) * defMult));
   const interval = Math.max(
     1,
     Math.round(isBoss ? config.bossAttackInterval : config.monsterAttackInterval)
   );
   const epReward = Math.max(
     5,
-    Math.round((tpl.epReward + (floor - 1) * 3) * config.epRewardMult)
+    Math.round((tpl.epReward + (floor - 1) * 2.5) * config.epRewardMult)
   );
 
   return {
@@ -46,6 +48,7 @@ function instantiateMonster(
     hp,
     maxHp: hp,
     atk,
+    def,
     countdown: interval,
     maxCountdown: interval,
     epReward,
@@ -61,13 +64,11 @@ function instantiateMonster(
 }
 
 /**
- * Generates a guaranteed-solvable 7x7 (solo) / 9x9 (coop) tile-flipping floor:
- * - Entrance placed with 4 orthogonal neighbors available (progressive exploration starts from those 4!)
- * - Every floor spawns 1 themed Boss at Euclidean radius >= bossMinDistance (default 3) from Entrance, dropping 1 Key
- * - Exit Door spawned on the floor
- * - Locked Chests (each requires 1 Key to open, gives 1 Spell or Fruit item)
- * - Extra floor keys, healing springs, exploration monuments, and regular monsters (default countdown = 1)
- * - Empty floor tiles roll `hasClue` with `emptyClueChance` to reveal distance to nearest hidden monster
+ * Generates a guaranteed-solvable 7x7 (solo) / 9x9 (coop) floor:
+ * - Entrance in interior so all 4 starting neighbors exist
+ * - 1 Boss per floor at radius >= bossMinDistance (3), defeating Boss unlocks Exit Door + drops 1 Key
+ * - Exact key-to-chest matching: chestsPerFloor chests == 1 Boss Key + (chestsPerFloor - 1) floor keys!
+ * - Regular monsters with HP, ATK, DEF & attack interval (default 1 = attacks every turn)
  */
 export function generateFloorGrid(
   theme: MapTheme,
@@ -95,7 +96,7 @@ export function generateFloorGrid(
     grid.push(rowArr);
   }
 
-  // 1. Entrance placed in interior region so all 4 adjacent tiles exist for clean exploration start
+  // 1. Entrance
   const minInnerR = rows >= 5 ? 1 : 0;
   const maxInnerR = rows >= 5 ? rows - 2 : rows - 1;
   const minInnerC = cols >= 5 ? 1 : 0;
@@ -128,11 +129,10 @@ export function generateFloorGrid(
     return grid[pos.row][pos.col];
   };
 
-  // 2. Boss MUST spawn at radius >= config.bossMinDistance (default 3) from Entrance & drops 1 Key!
+  // 2. Boss at radius >= bossMinDistance, drops 1 Key & unlocks Exit
   const bossRadius = Math.max(2, config.bossMinDistance);
   let bossCandidates = allFreeCoords(bossRadius);
   if (bossCandidates.length === 0) {
-    // Fallback to farthest tiles if board was tuned tiny
     bossCandidates = allFreeCoords(0).sort(
       (a, b) => distToEntrance(b.row, b.col) - distToEntrance(a.row, a.col)
     );
@@ -142,14 +142,13 @@ export function generateFloorGrid(
   bossTile.content = 'monster';
   bossTile.monster = instantiateMonster(bossTpl, floor, mode, true, 0, config, true);
 
-  // 3. Exit Portal (prefer distance >= 2 from entrance)
+  // 3. Exit Portal
   const exitCandidates = allFreeCoords(2);
   const exitTile = claim(exitCandidates[0] ?? allFreeCoords(0)[0]);
   exitTile.content = 'exit';
 
-  // 4. Extra floor keys (so players can afford to open locked chests + door)
-  const extraKeys = Math.max(0, Math.round(config.extraKeysPerFloor));
-  const pool = allFreeCoords(1.4); // Keep immediate 4 entrance tiles varied
+  // Helper pool
+  const pool = allFreeCoords(1.4);
   const fallbackPool = allFreeCoords(0);
   const nextFree = () => {
     while (pool.length > 0) {
@@ -163,15 +162,17 @@ export function generateFloorGrid(
     return null;
   };
 
-  for (let i = 0; i < extraKeys; i++) {
+  // 4. Exact Chest & Key matching: chestsPerFloor chests == 1 Boss Key + (chestsPerFloor - 1) floor keys
+  const chestCount = Math.max(1, Math.round(config.chestsPerFloor));
+  const floorKeyCount = Math.max(0, chestCount - 1);
+
+  for (let i = 0; i < floorKeyCount; i++) {
     const pos = nextFree();
     if (!pos) break;
     const t = claim(pos);
     t.content = 'key';
   }
 
-  // 5. Locked Chests (each requires 1 Key to open -> grants 1 Spell or Fruit Item)
-  const chestCount = Math.max(1, Math.round(config.chestsPerFloor));
   for (let i = 0; i < chestCount; i++) {
     const pos = nextFree();
     if (!pos) break;
@@ -179,14 +180,14 @@ export function generateFloorGrid(
     t.content = 'chest';
   }
 
-  // 6. Regular Monsters (scaled by config & floor)
+  // 5. Regular Monsters (higher density & floor scaling!)
   const eligibleMonsters = theme.monsters.filter((m) => m.minFloor <= floor);
   const monsterPool = eligibleMonsters.length > 0 ? eligibleMonsters : theme.monsters;
   const rawMonsterCount = Math.round(
     config.baseMonstersPerFloor + (floor - 1) * config.monstersPerFloorStep
   );
-  const modeExtra = mode === 'coop' ? 5 : 0;
-  const monsterCount = Math.max(2, Math.min(Math.floor(rows * cols * 0.32), rawMonsterCount + modeExtra));
+  const modeExtra = mode === 'coop' ? 6 : 0;
+  const monsterCount = Math.max(3, Math.min(Math.floor(rows * cols * 0.36), rawMonsterCount + modeExtra));
 
   for (let i = 0; i < monsterCount; i++) {
     const pos = nextFree();
@@ -197,34 +198,34 @@ export function generateFloorGrid(
     t.monster = instantiateMonster(tpl, floor, mode, false, i + 1, config, false);
   }
 
-  // 7. Healing Springs (2 per 7x7 floor so sustained combat feels tactical)
+  // 6. Healing Springs
   const springCount = mode === 'coop' ? 3 : 2;
   for (let i = 0; i < springCount; i++) {
     const pos = nextFree();
     if (!pos) break;
     const t = claim(pos);
     t.content = 'spring';
-    t.healAmount = 18 + Math.round(floor * 2.5);
+    t.healAmount = 14 + Math.round(floor * 2.4);
   }
 
-  // 8. Ancient Exploration Monuments (EP boosts)
-  const monumentCount = rng.int(3, 4);
+  // 7. Exploration XP Monuments
+  const monumentCount = rng.int(2, 3);
   for (let i = 0; i < monumentCount; i++) {
     const pos = nextFree();
     if (!pos) break;
     const t = claim(pos);
     t.content = 'monument';
-    t.epAmount = Math.round((12 + floor * 2.5) * config.epRewardMult);
+    t.epAmount = Math.round((12 + floor * 2.2) * config.epRewardMult);
   }
 
-  // 9. Remaining empty tiles: assign monster-distance clue rune with `emptyClueChance`
+  // 8. Remaining empty tiles: one-time clue roll
   const clueChance = Math.max(0, Math.min(1, config.emptyClueChance));
   for (let r = 0; r < rows; r++) {
     for (let c = 0; c < cols; c++) {
       const t = grid[r][c];
       if (t.content === 'empty') {
         t.hasClue = rng.next() < clueChance;
-        t.epAmount = rng.next() < 0.35 ? Math.round((3 + Math.floor(floor / 2)) * config.epRewardMult) : 0;
+        t.epAmount = rng.next() < 0.35 ? Math.round((3 + Math.floor(floor / 3)) * config.epRewardMult) : 0;
       }
     }
   }

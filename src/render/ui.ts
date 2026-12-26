@@ -11,21 +11,28 @@ import {
   applyLiveCheat,
   castActiveSkill,
   clickTile,
-  confirmSkillReplace,
   createNewRun,
+  discardFromBag,
+  equipFromBag,
   getActiveTileClueDistance,
   getEffectiveAtk,
+  getEffectiveDef,
   getLockedTileKeys,
   getReachableTileKeys,
   hasBlockingModal,
   MAX_ACTIVE_SKILLS,
   MAX_PASSIVE_SKILLS,
+  MAX_SKILL_BAG,
+  resolveBagOverflow,
   resolveChestSkill,
   selectLevelUpChoice,
+  selectSynthesisChoice,
+  startBagSynthesis,
   tileKey,
+  unequipToBag,
 } from '../core/engine';
-import { getRarityMeta, getRarityWeights, RARITIES, RARITY_ORDER } from '../core/rarity';
-import type { DifficultyId, GameState, RoleId, Tile } from '../core/types';
+import { getNextRarity, getRarityMeta, getRarityWeights, RARITIES, RARITY_ORDER } from '../core/rarity';
+import type { DifficultyId, GameState, RarityId, RoleId, Tile } from '../core/types';
 import { ALL_MAPS, getMapTheme } from '../maps';
 import { getRoleBaseStats, getRoleMeta, getSkillTemplate, ROLES } from '../roles/skills';
 import { saveStore } from '../save/SaveStore';
@@ -43,6 +50,10 @@ export class TempleApp {
 
   private gameState: GameState | null = null;
   private armedSlotIndex: number | null = null;
+  private bagOpen = false;
+  private selectedSynthUids: Set<string> = new Set();
+  private swappingBagUid: string | null = null;
+
   private toastText = '';
   private toastTimer: number | null = null;
 
@@ -83,11 +94,27 @@ export class TempleApp {
       if (hasBlockingModal(this.gameState)) return;
 
       const key = e.key.toUpperCase();
-      if (key === 'ESCAPE' && this.armedSlotIndex !== null) {
-        this.armedSlotIndex = null;
+      if (key === 'ESCAPE') {
+        if (this.armedSlotIndex !== null) {
+          this.armedSlotIndex = null;
+          this.render();
+        } else if (this.bagOpen) {
+          this.bagOpen = false;
+          this.swappingBagUid = null;
+          this.render();
+        }
+        return;
+      }
+
+      if (key === 'B') {
+        e.preventDefault();
+        this.bagOpen = !this.bagOpen;
+        this.swappingBagUid = null;
         this.render();
         return;
       }
+
+      if (this.bagOpen) return;
 
       const idx = ACTIVE_HOTKEYS.indexOf(key as (typeof ACTIVE_HOTKEYS)[number]);
       if (idx >= 0 && idx < this.gameState.player.activeSkills.length) {
@@ -138,6 +165,9 @@ export class TempleApp {
     });
     this.gameState = state;
     this.armedSlotIndex = null;
+    this.bagOpen = false;
+    this.selectedSynthUids.clear();
+    this.swappingBagUid = null;
     this.screen = 'game';
     soundEngine.play('descend');
     this.render();
@@ -149,13 +179,15 @@ export class TempleApp {
     this.selectedRole = roleId;
     this.gameState = saved.activeRun;
     this.armedSlotIndex = null;
+    this.bagOpen = false;
+    this.selectedSynthUids.clear();
+    this.swappingBagUid = null;
     this.screen = 'game';
     this.render();
   }
 
   private handleTileClick(row: number, col: number): void {
-    if (!this.gameState) return;
-    if (hasBlockingModal(this.gameState)) return;
+    if (!this.gameState || hasBlockingModal(this.gameState)) return;
 
     if (this.armedSlotIndex !== null) {
       const res = castActiveSkill(this.gameState, this.armedSlotIndex, row, col);
@@ -205,6 +237,16 @@ export class TempleApp {
 
     this.armedSlotIndex = this.armedSlotIndex === slotIndex ? null : slotIndex;
     this.render();
+  }
+
+  private getSynthesizableRarities(state: GameState): Array<{ rarity: RarityId; count: number }> {
+    const out: Array<{ rarity: RarityId; count: number }> = [];
+    for (const r of RARITY_ORDER) {
+      if (!getNextRarity(r)) continue;
+      const count = state.player.skillBag.filter((s) => s.rarity === r).length;
+      if (count >= 3) out.push({ rarity: r, count });
+    }
+    return out;
   }
 
   private render(): void {
@@ -261,7 +303,7 @@ export class TempleApp {
             <div class="role-icon-inline" style="color:${r.color}">${getRoleIconSvg(r.id)}</div>
             <div>
               <div class="role-name" style="color:${r.color}">${r.name} · <span style="color:var(--text-muted);font-weight:500;font-size:12px">${r.title}</span></div>
-              <div class="role-best">${p.bestFloor > 0 ? `最高 第 ${p.bestFloor}/${cfg.maxFloors} 层 · Lv.${p.bestLevel}` : '尚未探索'}${p.activeRun ? ' · 有进行中存档' : ''}</div>
+              <div class="role-best">${p.bestFloor > 0 ? `最高 第 ${p.bestFloor}/${cfg.maxFloors} 层 · Lv.${p.bestLevel}` : '尚未探索'}${p.activeRun ? ' · 有存档' : ''}</div>
             </div>
           </div>
           <div class="spec-stats">
@@ -271,7 +313,7 @@ export class TempleApp {
             <span>⚡ ${st.baseMaxMp}</span>
           </div>
           <div class="role-starter-box">
-            <strong>[Q] ${starter.icon} ${starter.name}</strong>（${starter.cost}⚡）：${starter.description(1, 'white')}
+            <strong>[Q] ${starter.icon} ${starter.name}</strong>（${starter.cost}⚡）：${starter.description('white')}
           </div>
           <div class="role-tagline">${r.tagline}</div>
         </button>
@@ -280,7 +322,7 @@ export class TempleApp {
 
     const rarityLegendHtml = RARITY_ORDER.map((rid) => {
       const m = RARITIES[rid];
-      return `<span class="rarity-chip" style="color:${m.color};border-color:${m.color};background:${m.bgTint}">${m.name.split(' · ')[0]}</span>`;
+      return `<span class="rarity-chip" style="color:${m.color};border-color:${m.color};background:${m.bgTint}">${m.shortName}</span>`;
     }).join('');
 
     const rightPanelHtml =
@@ -288,8 +330,8 @@ export class TempleApp {
         ? `
         <div class="panel">
           <div class="panel-title">
-            <span>选择难度与职业（局内自由搭配流派）</span>
-            <span class="panel-sub">${cfg.maxFloors}层 · ${cfg.soloBoardSize}×${cfg.soloBoardSize} · 空白线索 ${Math.round(cfg.emptyClueChance * 100)}%</span>
+            <span>选择难度与职业（每职业 24 专属技能 · 自由构筑）</span>
+            <span class="panel-sub">${cfg.maxFloors}层 · ${cfg.soloBoardSize}×${cfg.soloBoardSize} · ${cfg.chestsPerFloor}箱=${cfg.chestsPerFloor}钥匙</span>
           </div>
           <div class="diff-grid">${diffHtml}</div>
           <div style="font-size:11.5px;color:var(--text-muted);margin:-6px 0 12px 2px;">${activeDiffMeta.description}</div>
@@ -297,7 +339,7 @@ export class TempleApp {
           <div class="role-rich-grid">${roleCardsHtml}</div>
 
           <div class="rarity-bar-note">
-            <span>6 阶品质（等级越高 + 层数越深，高级掉率越高）：</span>
+            <span>前期主打白绿运营 · 蓝紫倍率发力 · 黄红质变（3同色合成高阶三选一）：</span>
             <div class="rarity-chip-row">${rarityLegendHtml}</div>
           </div>
 
@@ -315,7 +357,7 @@ export class TempleApp {
         : `
         <div class="panel coop-placeholder">
           <h3>三人联机合作模式（M3 阶段接入）</h3>
-          <p>联机模式将启用更大的 <strong>${cfg.coopBoardSize}×${cfg.coopBoardSize}</strong> 神庙棋盘，谁打开宝箱就随机掉落对应角色的专属技能，三人自由构筑配合闯关！</p>
+          <p>联机模式将启用更大的 <strong>${cfg.coopBoardSize}×${cfg.coopBoardSize}</strong> 神庙棋盘，谁打开宝箱就随机掉落对应角色的专属技能，三人自由构筑与三合一合成配合闯关！</p>
           <p>底层 <code>src/save/SaveStore.ts</code> 已隔离联机存档槽（当前：${coopSlots.length} 个），你的单人进度绝不影响联机进度。</p>
           <button id="backToSoloBtn" class="btn-secondary">先体验单人 7×7 试炼</button>
         </div>
@@ -325,11 +367,11 @@ export class TempleApp {
       <div class="app-shell">
         <header class="lobby-header">
           <div class="lobby-badge-row">
-            <span class="lobby-badge">V0.3 · 自由构筑肉鸽翻地板 · 4主动(QWER) + 4被动 · 6阶品质</span>
+            <span class="lobby-badge">V0.4 · 72专属技能 · 10格技能背包 · 三同色合成三选一 · 深度运营难度</span>
             ${isTunerConnected() ? `<span class="tuner-pill">🔧 数值修改器已连接</span>` : ''}
           </div>
           <h1 class="lobby-title">遗迹试炼 · RELIC TRIAL</h1>
-          <p class="lobby-subtitle">开局单特色技能 · 探索升级三选一（每5级必出全技能）· 宝箱掉落本职业技能 · 层数越深品质越强</p>
+          <p class="lobby-subtitle">前期白绿技能 + 单属性扎实运营 · 怪物带护甲每回合压迫 · 三同色合成突破高阶 · 打完 Boss 解封下层石门</p>
         </header>
 
         <div class="mode-tabs">
@@ -465,9 +507,9 @@ export class TempleApp {
         <button class="tile revealed interactive monster-tile ${m.isBoss ? 'boss-tile' : ''} ${isValidTarget ? 'target-valid' : ''}"
           style="--m-accent:${m.accentColor}"
           data-row="${tile.row}" data-col="${tile.col}"
-          title="${m.isBoss ? '【本层 Boss · 必掉钥匙】' : ''}${m.name}（${m.title}）| 生命 ${m.hp}/${m.maxHp} | 攻击 ${m.atk} | ${m.status.frozen > 0 ? '已冻结（解除封锁）' : m.countdown === 1 ? '下回合立刻攻击！' : `每 ${m.maxCountdown} 回合攻击（剩余 ${m.countdown}）`}">
+          title="${m.isBoss ? '【本层 Boss · 击败解封石门并掉钥匙】' : ''}${m.name}（${m.title}）| 血 ${m.hp}/${m.maxHp} | 攻 ${m.atk} | 防 ${m.def} | ${m.status.frozen > 0 ? '已冻结' : m.countdown === 1 ? '下回合立刻攻击！' : `剩余 ${m.countdown} 回合攻击`}">
           ${m.isBoss ? `<span class="boss-crown-tag">👑 BOSS</span>` : ''}
-          <span class="m-atk-badge">⚔${m.atk}</span>
+          <span class="m-atk-badge">⚔${m.atk}${m.def > 0 ? ` 🛡${m.def}` : ''}</span>
           <span class="m-cd-badge ${cdClass}">${m.status.frozen > 0 ? '❄' : m.countdown}</span>
           <div class="tile-icon">${getMonsterIconSvg(m.icon)}</div>
           ${
@@ -494,7 +536,7 @@ export class TempleApp {
     } else if (tile.content === 'key' && !tile.collected) {
       interactive = true;
       inner = `<div class="tile-icon">${ITEM_ICONS.key}</div><div class="tile-caption">钥匙</div>`;
-      tooltip = '点击拾取神庙钥匙（不耗回合）';
+      tooltip = '点击拾取宝箱钥匙（不耗回合）';
     } else if (tile.content === 'exit') {
       interactive = true;
       inner = `<div class="tile-icon">${state.exitUnlocked ? ITEM_ICONS.exitOpen : ITEM_ICONS.exitLocked}</div><div class="tile-caption">${state.exitUnlocked ? '进下层' : 'Boss封印'}</div>`;
@@ -502,21 +544,21 @@ export class TempleApp {
     } else if (tile.content === 'chest' && !tile.collected) {
       interactive = true;
       inner = `<div class="tile-icon">${ITEM_ICONS.chestLocked}</div><div class="tile-caption">🔑技能箱</div>`;
-      tooltip = '职业技能宝箱：消耗 1 把钥匙 + 1 回合开启，随机掉落本职业技能（品质随层数/等级提升）';
+      tooltip = '职业技能宝箱：消耗 1 把钥匙 + 1 回合开启，掉落本职业技能';
     } else if (tile.content === 'spring' && !tile.collected) {
       interactive = true;
       inner = `<div class="tile-icon">${ITEM_ICONS.spring}</div><div class="tile-caption">圣泉</div>`;
-      tooltip = `点击饮用回复 ${tile.healAmount ?? 20} 点生命与 3 点魔力`;
+      tooltip = `点击饮用回复 ${tile.healAmount ?? 16} 点生命与 3 点魔力`;
     } else if (tile.content === 'monument' && !tile.collected) {
       interactive = true;
       inner = `<div class="tile-icon">${ITEM_ICONS.monument}</div><div class="tile-caption">经验碑</div>`;
-      tooltip = `点击参悟获得 ${tile.epAmount ?? 16} 探索经验`;
+      tooltip = `点击参悟获得 ${tile.epAmount ?? 14} 探索经验`;
     } else if (tile.content === 'empty' && tile.hasClue) {
       const dist = getActiveTileClueDistance(state, tile);
       if (dist !== null) {
         const cls = dist === 1 ? 'clue-near' : dist === 2 ? 'clue-mid' : 'clue-far';
         inner = `<div class="clue-badge ${cls}"><span class="clue-num">${dist}</span><span class="clue-lbl">怪距</span></div>`;
-        tooltip = `一次性感应符文：指向的最近隐藏怪物相距 ${dist} 格（翻出该怪后线索自动消失）`;
+        tooltip = `一次性感应符文：指向的最近隐藏怪物相距 ${dist} 格（翻出该怪后消失）`;
       }
     }
 
@@ -529,31 +571,188 @@ export class TempleApp {
     `;
   }
 
-  private renderModals(state: GameState): string {
-    // 1. Skill Replace Modal (4/4 slots full!)
-    if (state.pendingSkillReplace) {
-      const rep = state.pendingSkillReplace;
-      const newTpl = getSkillTemplate(rep.skillId);
-      const newR = getRarityMeta(rep.rarity);
-      const existingArr =
-        rep.kind === 'active' ? state.player.activeSkills : state.player.passiveSkills;
+  private renderSkillBagModal(state: GameState): string {
+    const bag = state.player.skillBag;
+    const synthGroups = this.getSynthesizableRarities(state);
 
-      const slotsHtml = existingArr
-        .map((eq, idx) => {
-          const tpl = getSkillTemplate(eq.skillId);
-          const rm = getRarityMeta(eq.rarity);
-          const hotkeyBadge =
-            rep.kind === 'active' ? `<span class="hotkey-badge">${ACTIVE_HOTKEYS[idx]}</span>` : `<span class="hotkey-badge">被${idx + 1}</span>`;
+    // Clean up any stale selected UIDs
+    const validIds = new Set(bag.map((b) => b.uid));
+    for (const id of [...this.selectedSynthUids]) {
+      if (!validIds.has(id)) this.selectedSynthUids.delete(id);
+    }
+
+    const selectedItems = bag.filter((b) => this.selectedSynthUids.has(b.uid));
+    const canManualSynth =
+      selectedItems.length === 3 &&
+      selectedItems.every((x) => x.rarity === selectedItems[0].rarity) &&
+      getNextRarity(selectedItems[0].rarity) !== null;
+
+    const quickSynthHtml =
+      synthGroups.length > 0
+        ? `<div class="quick-synth-bar">
+            <span style="font-size:12px;color:var(--gold);font-weight:700">✨ 快捷三合一合成：</span>
+            ${synthGroups
+              .map(({ rarity, count }) => {
+                const rm = getRarityMeta(rarity);
+                const nextRm = getRarityMeta(getNextRarity(rarity)!);
+                return `<button class="quick-synth-btn" style="border-color:${nextRm.color};color:${nextRm.color}" data-quick-synth="${rarity}">
+                  3${rm.shortName} → ${nextRm.shortName}（三选一）[${count}件]
+                </button>`;
+              })
+              .join('')}
+          </div>`
+        : `<div class="quick-synth-bar" style="color:var(--text-muted);font-size:12px">凑齐 3 个同品质技能（白/绿/蓝/紫/黄）即可三合一合成高一阶品质（三选一）！也可以先把技能栏里低品质技能点【卸】放回背包凑齐 3 个。</div>`;
+
+    // If currently picking which bar slot to replace with a bag skill
+    let swapPickerHtml = '';
+    if (this.swappingBagUid) {
+      const targetBagItem = bag.find((b) => b.uid === this.swappingBagUid);
+      if (targetBagItem) {
+        const tpl = getSkillTemplate(targetBagItem.skillId);
+        const rm = getRarityMeta(targetBagItem.rarity);
+        const bar = tpl.kind === 'active' ? state.player.activeSkills : state.player.passiveSkills;
+        swapPickerHtml = `
+          <div class="swap-picker-box">
+            <div class="swap-picker-title">请选择要被【${rm.shortName}·${tpl.icon}${tpl.name}】替换的${tpl.kind === 'active' ? '主动' : '被动'}技能槽（旧技能将自动退回背包）：</div>
+            <div class="swap-slot-row">
+              ${bar
+                .map((eq, idx) => {
+                  const ot = getSkillTemplate(eq.skillId);
+                  const orm = getRarityMeta(eq.rarity);
+                  const keyLbl = tpl.kind === 'active' ? ACTIVE_HOTKEYS[idx] : `被${idx + 1}`;
+                  return `<button class="swap-slot-btn" style="border-color:${orm.color}" data-swap-slot="${idx}">
+                    <strong>[${keyLbl}] ${ot.icon} ${ot.name}</strong>
+                    <span style="color:${orm.color};font-size:11px">${orm.shortName}</span>
+                  </button>`;
+                })
+                .join('')}
+              <button id="cancelSwapBtn" class="btn-ghost">取消</button>
+            </div>
+          </div>
+        `;
+      }
+    }
+
+    const bagCardsHtml =
+      bag.length === 0
+        ? `<div class="inv-empty" style="padding:26px">技能背包目前为空（0 / ${MAX_SKILL_BAG}）。重复技能或满栏技能会自动存入此处，也可以点击技能栏上的【卸】把技能放进背包凑三合一！</div>`
+        : `<div class="bag-grid">${bag
+            .map((item) => {
+              const tpl = getSkillTemplate(item.skillId);
+              const rm = getRarityMeta(item.rarity);
+              const isSelected = this.selectedSynthUids.has(item.uid);
+              const bar = tpl.kind === 'active' ? state.player.activeSkills : state.player.passiveSkills;
+              const maxBar = tpl.kind === 'active' ? MAX_ACTIVE_SKILLS : MAX_PASSIVE_SKILLS;
+              const sameIdx = bar.findIndex((s) => s.skillId === item.skillId);
+              const equipLabel =
+                sameIdx >= 0
+                  ? '替换同名'
+                  : bar.length < maxBar
+                    ? '装备'
+                    : '换入技能栏';
+
+              return `
+                <div class="bag-item-card ${isSelected ? 'synth-selected' : ''} rarity-card-${item.rarity}"
+                  style="--r-color:${rm.color};--r-bg:${rm.bgTint}">
+                  <div class="bag-item-top">
+                    <span class="bag-item-name">${tpl.icon} <strong>${tpl.name}</strong></span>
+                    <span class="rarity-pill" style="color:${rm.color};border-color:${rm.color}">${rm.shortName} · ${tpl.kind === 'active' ? `${tpl.cost}⚡` : '被动'}</span>
+                  </div>
+                  <div class="bag-item-desc">${tpl.description(item.rarity)}</div>
+                  <div class="bag-item-actions">
+                    ${
+                      getNextRarity(item.rarity)
+                        ? `<button class="btn-mini ${isSelected ? 'btn-mini-on' : ''}" data-synth-toggle="${item.uid}">${isSelected ? '✓ 已选合成' : '选作合成'}</button>`
+                        : `<span style="font-size:10.5px;color:#ff8a8a">最高神话</span>`
+                    }
+                    <button class="btn-mini btn-mini-gold" data-bag-equip="${item.uid}">${equipLabel}</button>
+                    <button class="btn-mini" data-bag-discard="${item.uid}" title="分解为少量经验">分解</button>
+                  </div>
+                </div>
+              `;
+            })
+            .join('')}</div>`;
+
+    return `
+      <div class="modal-backdrop">
+        <div class="modal-card modal-bag">
+          <div class="bag-header">
+            <div>
+              <h2>🎒 技能背包与三合一合成（${bag.length} / ${MAX_SKILL_BAG}）</h2>
+              <p style="margin:2px 0 0;text-align:left">随时替换技能栏里的技能，或任选 3 个同品质技能合成高一阶技能（三选一）</p>
+            </div>
+            <button id="closeBagBtn" class="btn-ghost">关闭 (Esc)</button>
+          </div>
+          ${quickSynthHtml}
+          ${swapPickerHtml}
+          ${bagCardsHtml}
+          <div class="bag-footer">
+            <span style="font-size:12px;color:var(--text-muted)">当前勾选合成：${selectedItems.length} / 3</span>
+            <div style="display:flex;gap:8px">
+              <button id="manualSynthBtn" class="btn-primary" ${canManualSynth ? '' : 'disabled'}>✨ 三合一合成选中技能（三选一）</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  private renderModals(state: GameState): string {
+    // 1. Bag Overflow Modal (10/10 full)
+    if (state.pendingBagOverflow) {
+      const ov = state.pendingBagOverflow;
+      const tpl = getSkillTemplate(ov.skillId);
+      const rm = getRarityMeta(ov.rarity);
+      return `
+        <div class="modal-backdrop">
+          <div class="modal-card modal-wide">
+            <h2>📦 技能背包已满（${MAX_SKILL_BAG}/${MAX_SKILL_BAG}）</h2>
+            <p>请选择背包中 1 个旧技能替换为新技能，或放弃新技能转化为经验：</p>
+            <div class="incoming-skill-preview rarity-card-${ov.rarity}" style="--r-color:${rm.color};--r-bg:${rm.bgTint}">
+              <div class="choice-rarity-tag" style="color:${rm.color}">新获得 · ${rm.name}</div>
+              <div class="choice-title">${tpl.icon} ${tpl.name}</div>
+              <div class="choice-desc">${tpl.description(ov.rarity)}</div>
+            </div>
+            <div class="replace-grid">
+              ${state.player.skillBag
+                .map((b) => {
+                  const bt = getSkillTemplate(b.skillId);
+                  const brm = getRarityMeta(b.rarity);
+                  return `<button class="replace-slot-card" style="--r-color:${brm.color};--r-bg:${brm.bgTint}" data-overflow-replace="${b.uid}">
+                    <div class="replace-slot-top">
+                      <span>${bt.icon} <strong>${bt.name}</strong></span>
+                      <span class="rarity-pill" style="color:${brm.color};border-color:${brm.color}">${brm.shortName}</span>
+                    </div>
+                    <div class="choice-desc">${bt.description(b.rarity)}</div>
+                  </button>`;
+                })
+                .join('')}
+            </div>
+            <div class="modal-actions" style="margin-top:12px">
+              <button id="overflowDiscardBtn" class="btn-ghost">放弃新技能（转为经验）</button>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    // 2. 3-in-1 Synthesis 3-Choice Modal!
+    if (state.pendingSynthesis) {
+      const syn = state.pendingSynthesis;
+      const rm = getRarityMeta(syn.targetRarity);
+      const cardsHtml = syn.choices
+        .map((c) => {
+          const tpl = getSkillTemplate(c.skillId);
           return `
-            <button class="replace-slot-card rarity-card-${eq.rarity}"
+            <button class="choice-card rarity-card-${c.rarity}"
               style="--r-color:${rm.color};--r-bg:${rm.bgTint}"
-              data-replace-idx="${idx}">
-              <div class="replace-slot-top">
-                <span>${hotkeyBadge} ${tpl.icon} <strong>${tpl.name}</strong></span>
-                <span class="rarity-pill" style="color:${rm.color};border-color:${rm.color}">Lv.${eq.level} · ${rm.name.split(' · ')[0]}</span>
-              </div>
-              <div class="choice-desc">${tpl.description(eq.level, eq.rarity)}</div>
-              <div class="replace-cta">点击覆盖此槽位</div>
+              data-synth-pick="${c.choiceId}">
+              <div class="choice-rarity-tag" style="color:${rm.color}">${rm.name}</div>
+              <div class="choice-icon">${tpl.icon}</div>
+              <div class="choice-title">${tpl.name}</div>
+              <div class="choice-sub">${c.kind === 'active' ? `主动技能 · ${tpl.cost}⚡` : '被动技能'} · ${tpl.tag}</div>
+              <div class="choice-desc">${tpl.description(c.rarity)}</div>
+              <div class="choice-pick-btn" style="border-color:${rm.color};color:${rm.color}">选择此合成技能</div>
             </button>
           `;
         })
@@ -562,51 +761,39 @@ export class TempleApp {
       return `
         <div class="modal-backdrop">
           <div class="modal-card modal-wide">
-            <h2>🔄 ${rep.kind === 'active' ? '主动技能栏（4/4）' : '被动技能栏（4/4）'}已满</h2>
-            <p>请选择要被覆盖的旧技能槽位，或放弃新技能转化为探索经验：</p>
-            <div class="incoming-skill-preview rarity-card-${rep.rarity}" style="--r-color:${newR.color};--r-bg:${newR.bgTint}">
-              <div class="choice-rarity-tag" style="color:${newR.color}">新技能 · ${newR.name}</div>
-              <div class="choice-title">${newTpl.icon} ${newTpl.name} ${rep.kind === 'active' ? `(${newTpl.cost}⚡)` : ''}</div>
-              <div class="choice-desc">${newTpl.description(1, rep.rarity)}</div>
-            </div>
-            <div class="replace-grid">${slotsHtml}</div>
-            <div class="modal-actions" style="margin-top:14px">
-              <button id="cancelReplaceBtn" class="btn-ghost">放弃新技能（转为探索经验）</button>
-            </div>
+            <div class="milestone-banner" style="border-color:${rm.color};color:${rm.color}">✨ 三合一合成成功！</div>
+            <h2>请选择 1 个【${rm.name}】技能</h2>
+            <p>若技能栏有空位且未重名将自动装备，否则自动存入技能背包</p>
+            <div class="choice-grid">${cardsHtml}</div>
           </div>
         </div>
       `;
     }
 
-    // 2. Chest Skill Reward Modal
+    // 3. Chest Skill Reward Modal
     if (state.pendingChestSkill) {
       const ch = state.pendingChestSkill;
       const tpl = getSkillTemplate(ch.skillId);
       const rm = getRarityMeta(ch.rarity);
       const roleMeta = getRoleMeta(state.player.roleId);
-      const isOwned = ch.existingSlotIndex !== null;
-      const arr = ch.kind === 'active' ? state.player.activeSkills : state.player.passiveSkills;
-      const maxSlots = ch.kind === 'active' ? MAX_ACTIVE_SKILLS : MAX_PASSIVE_SKILLS;
-      const acceptLabel = isOwned
-        ? `融合强化（Lv.+${rm.upgradeLevels}）`
-        : arr.length >= maxSlots
-          ? '选择替换已有技能槽'
-          : `装备到${ch.kind === 'active' ? '主动' : '被动'}栏`;
+      const bar = ch.kind === 'active' ? state.player.activeSkills : state.player.passiveSkills;
+      const maxBar = ch.kind === 'active' ? MAX_ACTIVE_SKILLS : MAX_PASSIVE_SKILLS;
+      const willAutoEquip = bar.length < maxBar && !bar.some((s) => s.skillId === ch.skillId);
 
       return `
         <div class="modal-backdrop">
           <div class="modal-card modal-chest">
             <h2>🎁 职业技能宝箱开启！</h2>
-            <p>掉落【${roleMeta.name}】专属${ch.kind === 'active' ? '主动' : '被动'}技能（已受第 ${state.floor} 层与 Lv.${state.player.level} 掉率加成）</p>
+            <p>掉落【${roleMeta.name}】专属${ch.kind === 'active' ? '主动' : '被动'}技能</p>
             <div class="choice-card single-chest-card rarity-card-${ch.rarity}" style="--r-color:${rm.color};--r-bg:${rm.bgTint}">
               <div class="choice-rarity-tag" style="color:${rm.color}">${rm.name}</div>
               <div class="choice-icon">${tpl.icon}</div>
               <div class="choice-title">${tpl.name}</div>
               <div class="choice-sub">${tpl.tag}${ch.kind === 'active' ? ` · ${tpl.cost}⚡` : ''}</div>
-              <div class="choice-desc">${tpl.description(1, ch.rarity)}</div>
+              <div class="choice-desc">${tpl.description(ch.rarity)}</div>
             </div>
             <div class="modal-actions" style="margin-top:16px">
-              <button id="chestAcceptBtn" class="btn-primary">${acceptLabel}</button>
+              <button id="chestAcceptBtn" class="btn-primary">${willAutoEquip ? '直接装备到技能栏' : '收入技能背包（可替换/合成）'}</button>
               <button id="chestDiscardBtn" class="btn-ghost">分解为探索经验</button>
             </div>
           </div>
@@ -614,14 +801,15 @@ export class TempleApp {
       `;
     }
 
-    // 3. Level-Up 3-Choice Modal
+    // 4. Level-Up 3-Choice Modal
     if (state.pendingLevelChoices) {
       const targetLevel = state.player.level - state.pendingLevelUps + 1;
       const isMilestone = state.pendingLevelIsMilestone;
       const cfg = getActiveBalanceConfig();
-      const weights = getRarityWeights(targetLevel, state.floor, cfg, isMilestone ? 2.5 : 0);
+      const weights = getRarityWeights(targetLevel, state.floor, cfg, isMilestone ? 1.8 : 0);
       const totalW = Object.values(weights).reduce((a, b) => a + b, 0);
-      const highTierPct = Math.round(((weights.purple + weights.yellow + weights.red) / totalW) * 100);
+      const bluePlusPct = Math.round(((weights.blue + weights.purple + weights.yellow + weights.red) / totalW) * 100);
+      const yellowRedPct = Math.round(((weights.yellow + weights.red) / totalW) * 100);
 
       const cardsHtml = state.pendingLevelChoices
         .map((c) => {
@@ -644,20 +832,21 @@ export class TempleApp {
       return `
         <div class="modal-backdrop">
           <div class="modal-card modal-wide">
-            ${
-              isMilestone
-                ? `<div class="milestone-banner">🌟 每 5 级突破里程碑 · 三项必出全技能！</div>`
-                : ''
-            }
+            ${isMilestone ? `<div class="milestone-banner">🌟 每 5 级突破里程碑 · 三项必出全技能！</div>` : ''}
             <h2>⬆️ 升级至 Lv.${targetLevel} · 请三选一构筑</h2>
-            <p>第 ${state.floor} 层 × Lv.${targetLevel} 当前紫/黄/红高品质概率约 <strong>${highTierPct}%</strong>${state.pendingLevelUps > 1 ? `（还有 ${state.pendingLevelUps} 次升级待选）` : ''}</p>
+            <p>第 ${state.floor} 层 × Lv.${targetLevel}：蓝及以上概率 <strong>${bluePlusPct}%</strong>${yellowRedPct > 0 ? ` ｜ 黄/红概率 <strong>${yellowRedPct}%</strong>` : ' ｜ 黄/红将在中后期解锁'}${state.pendingLevelUps > 1 ? `（还有 ${state.pendingLevelUps} 次升级待选）` : ''}</p>
             <div class="choice-grid">${cardsHtml}</div>
           </div>
         </div>
       `;
     }
 
-    // 4. Game Over / Victory
+    // 5. Skill Bag Modal (when toggled open)
+    if (this.bagOpen && state.status === 'playing') {
+      return this.renderSkillBagModal(state);
+    }
+
+    // 6. Game Over / Victory
     if (state.status === 'gameover' || state.status === 'victory') {
       const roleMeta = getRoleMeta(state.player.roleId);
       const diffMeta = DIFFICULTY_META.find((d) => d.id === state.difficulty) ?? DIFFICULTY_META[1];
@@ -668,7 +857,7 @@ export class TempleApp {
             <p>
               难度：${diffMeta.name} ｜ 职业：${roleMeta.name}（Lv.${state.player.level}）<br/>
               抵达层数：第 ${state.floor} / ${state.maxFloors} 层 ｜ 击败怪物：${state.monstersDefeated} 只<br/>
-              开启宝箱：${state.chestsOpened} 个 ｜ 翻开石板：${state.tilesFlipped} 块<br/>
+              开启宝箱：${state.chestsOpened} 个 ｜ 三合一合成：${state.synthesesDone} 次<br/>
               地图种子：<strong>${state.seed}</strong>
             </p>
             <div class="modal-actions">
@@ -690,11 +879,13 @@ export class TempleApp {
     const lockedSet = getLockedTileKeys(state);
     const reachableSet = getReachableTileKeys(state);
     const effAtk = getEffectiveAtk(state);
+    const effDef = getEffectiveDef(state);
     const hpPct = Math.max(0, Math.min(100, (state.player.hp / state.player.maxHp) * 100));
     const mpPct = Math.max(0, Math.min(100, (state.player.mp / state.player.maxMp) * 100));
     const xpPct = Math.max(0, Math.min(100, (state.player.xp / Math.max(1, state.player.xpToNext)) * 100));
     const diffMeta = DIFFICULTY_META.find((d) => d.id === state.difficulty) ?? DIFFICULTY_META[1];
     const nextMilestone = Math.ceil((state.player.level + 1) / 5) * 5;
+    const synthReadyCount = this.getSynthesizableRarities(state).length;
 
     const buffs: string[] = [];
     if (state.player.guardTurns > 0) buffs.push(`坚守减伤 (${state.player.guardTurns}轮)`);
@@ -704,14 +895,13 @@ export class TempleApp {
     if (state.player.nextSpellBonus > 0) buffs.push(`奥术增伤 +${state.player.nextSpellBonus}`);
     if (state.player.immortalShieldReady) buffs.push(`🕊️不朽圣契`);
 
-    // 4 Active Skill Slots (Q / W / E / R)
     const activeSlotsHtml = ACTIVE_HOTKEYS.map((hotkey, idx) => {
       const eq = state.player.activeSkills[idx];
       if (!eq) {
         return `
           <div class="skill-slot-empty">
             <span class="hotkey-badge empty">${hotkey}</span>
-            <span>空主动槽 · 升级或开宝箱习得</span>
+            <span>空主动槽 · 升级/开箱/背包装备</span>
           </div>
         `;
       }
@@ -720,38 +910,42 @@ export class TempleApp {
       const armed = this.armedSlotIndex === idx;
       const canCast =
         state.player.mp >= tpl.cost && state.status === 'playing' && !hasBlockingModal(state);
+      const canUnequip = state.player.activeSkills.length > 1 && state.player.skillBag.length < MAX_SKILL_BAG;
       return `
-        <button class="skill-btn rarity-slot-${eq.rarity} ${armed ? 'armed' : ''}"
-          style="--r-color:${rm.color};--r-bg:${rm.bgTint}"
-          data-active-idx="${idx}" ${canCast ? '' : 'disabled'}>
-          <div class="skill-top">
-            <span class="skill-name">
-              <span class="hotkey-badge" style="border-color:${rm.color};color:${rm.color}">${hotkey}</span>
-              ${armed ? '🎯 ' : ''}${tpl.icon} ${tpl.name}
-              <span class="skill-lv">Lv.${eq.level}</span>
-            </span>
-            <span class="skill-cost">${tpl.cost}⚡${tpl.endsTurn ? '' : '·瞬'}</span>
-          </div>
-          <div class="skill-desc">${tpl.description(eq.level, eq.rarity)}</div>
-        </button>
+        <div class="skill-slot-wrap">
+          <button class="skill-btn rarity-slot-${eq.rarity} ${armed ? 'armed' : ''}"
+            style="--r-color:${rm.color};--r-bg:${rm.bgTint}"
+            data-active-idx="${idx}" ${canCast ? '' : 'disabled'}>
+            <div class="skill-top">
+              <span class="skill-name">
+                <span class="hotkey-badge" style="border-color:${rm.color};color:${rm.color}">${hotkey}</span>
+                ${armed ? '🎯 ' : ''}${tpl.icon} ${tpl.name}
+                <span class="rarity-mini" style="color:${rm.color};margin-left:3px">[${rm.shortName}]</span>
+              </span>
+              <span class="skill-cost">${tpl.cost}⚡${tpl.endsTurn ? '' : '·瞬'}</span>
+            </div>
+            <div class="skill-desc">${tpl.description(eq.rarity)}</div>
+          </button>
+          ${canUnequip ? `<button class="unequip-btn" data-unequip-kind="active" data-unequip-idx="${idx}" title="卸下放入背包（可用于替换或三合一合成）">卸</button>` : ''}
+        </div>
       `;
     }).join('');
 
-    // 4 Passive Skill Slots
     const passiveSlotsHtml = Array.from({ length: MAX_PASSIVE_SKILLS }, (_, idx) => {
       const eq = state.player.passiveSkills[idx];
       if (!eq) {
-        return `<div class="passive-slot-empty">被动槽 ${idx + 1} · 空（升级或开宝箱习得）</div>`;
+        return `<div class="passive-slot-empty">被动槽 ${idx + 1} · 空</div>`;
       }
       const tpl = getSkillTemplate(eq.skillId);
       const rm = getRarityMeta(eq.rarity);
+      const canUnequip = state.player.skillBag.length < MAX_SKILL_BAG;
       return `
         <div class="passive-slot-card rarity-slot-${eq.rarity}" style="--r-color:${rm.color};--r-bg:${rm.bgTint}">
           <div class="passive-slot-top">
-            <span>${tpl.icon} <strong>${tpl.name}</strong> <span class="skill-lv">Lv.${eq.level}</span></span>
-            <span class="rarity-mini" style="color:${rm.color}">${rm.name.split(' · ')[0]}</span>
+            <span>${tpl.icon} <strong>${tpl.name}</strong> <span class="rarity-mini" style="color:${rm.color}">[${rm.shortName}]</span></span>
+            ${canUnequip ? `<button class="unequip-inline" data-unequip-kind="passive" data-unequip-idx="${idx}" title="卸下放入背包">卸</button>` : ''}
           </div>
-          <div class="passive-slot-desc">${tpl.description(eq.level, eq.rarity)}</div>
+          <div class="passive-slot-desc">${tpl.description(eq.rarity)}</div>
         </div>
       `;
     }).join('');
@@ -760,24 +954,25 @@ export class TempleApp {
       .map((row) => row.map((tile) => this.renderTile(state, tile, lockedSet, reachableSet)).join(''))
       .join('');
 
-    let targetBannerHtml = '';
+    // Fixed-height status/notice bar placed BELOW the dungeon board so the board NEVER jumps!
+    let bottomStatusHtml = `<div class="board-status-idle">按 <strong>Q/W/E/R</strong> 施放技能 · <strong>B</strong> 打开技能背包与三合一合成 · 击败本层 Boss 解封下层石门</div>`;
     if (this.armedSlotIndex !== null) {
       const eq = state.player.activeSkills[this.armedSlotIndex];
       if (eq) {
         const tpl = getSkillTemplate(eq.skillId);
-        targetBannerHtml = `
-          <div class="target-banner">
+        bottomStatusHtml = `
+          <div class="target-banner-bottom">
             <span>🎯 [${ACTIVE_HOTKEYS[this.armedSlotIndex]}] 正在释放【${tpl.name}】：请点击高亮目标${tpl.targetType === 'monster' ? '怪物' : '石板'}（Esc 取消）</span>
             <button id="cancelArmedBtn" class="btn-ghost">取消</button>
           </div>
         `;
       }
     } else if (this.toastText) {
-      targetBannerHtml = `<div class="target-banner"><span>💡 ${this.toastText}</span></div>`;
+      bottomStatusHtml = `<div class="target-banner-bottom"><span>💡 ${this.toastText}</span></div>`;
     }
 
     const logsHtml = state.logs
-      .slice(0, 18)
+      .slice(0, 16)
       .map(
         (l) => `
           <div class="log-item tone-${l.tone}">
@@ -799,8 +994,11 @@ export class TempleApp {
             ${isTunerConnected() ? `<span class="tuner-pill">🔧 修改器已连</span>` : ''}
           </div>
           <div class="topbar-right">
-            <button id="muteBtn" class="btn-ghost">${soundEngine.muted ? '🔇 音效关' : '🔊 音效开'}</button>
-            <button id="returnLobbyBtn" class="btn-ghost">返回大厅（自动存档）</button>
+            <button id="openBagTopBtn" class="btn-bag ${synthReadyCount > 0 ? 'synth-ready' : ''}">
+              🎒 技能背包 (${state.player.skillBag.length}/${MAX_SKILL_BAG})${synthReadyCount > 0 ? ' · ✨可合成!' : ''}
+            </button>
+            <button id="muteBtn" class="btn-ghost">${soundEngine.muted ? '🔇' : '🔊'}</button>
+            <button id="returnLobbyBtn" class="btn-ghost">返回大厅</button>
           </div>
         </div>
 
@@ -810,13 +1008,13 @@ export class TempleApp {
               <div class="hero-emblem" style="color:${roleMeta.color};border-color:${roleMeta.color}">${getRoleIconSvg(state.player.roleId)}</div>
               <div>
                 <div class="hero-title">${roleMeta.name} · <span style="color:var(--gold)">Lv.${state.player.level}</span></div>
-                <div class="hero-sub">第 ${state.turn} 回合 · 距全技能突破 Lv.${nextMilestone}</div>
+                <div class="hero-sub">第 ${state.turn} 回合 · 全技能突破 Lv.${nextMilestone}</div>
               </div>
             </div>
 
             <div class="bar-block">
               <div class="bar-label">
-                <span>❤️ 生命值 ${state.player.shield > 0 ? `<strong style="color:var(--shield)">(+${state.player.shield} 护盾)</strong>` : ''}</span>
+                <span>❤️ 生命 ${state.player.shield > 0 ? `<strong style="color:var(--shield)">(+${state.player.shield}盾)</strong>` : ''}</span>
                 <strong>${state.player.hp} / ${state.player.maxHp}</strong>
               </div>
               <div class="bar-track"><div class="bar-fill bar-hp" style="width:${hpPct}%"></div></div>
@@ -824,7 +1022,7 @@ export class TempleApp {
 
             <div class="bar-block">
               <div class="bar-label">
-                <span>⚡ 魔力（翻板/攻击 +1）</span>
+                <span>⚡ 魔力（翻板/普攻 +1）</span>
                 <strong>${state.player.mp} / ${state.player.maxMp}</strong>
               </div>
               <div class="bar-track"><div class="bar-fill bar-mp" style="width:${mpPct}%"></div></div>
@@ -840,7 +1038,7 @@ export class TempleApp {
 
             <div class="stat-grid stat-grid-3">
               <div class="stat-box"><div class="stat-box-val">${effAtk}</div><div class="stat-box-lbl">攻击</div></div>
-              <div class="stat-box"><div class="stat-box-val">${state.player.def}</div><div class="stat-box-lbl">护甲</div></div>
+              <div class="stat-box"><div class="stat-box-val">${effDef}</div><div class="stat-box-lbl">防御</div></div>
               <div class="stat-box"><div class="stat-box-val">${state.player.shield}</div><div class="stat-box-lbl">护盾</div></div>
             </div>
 
@@ -848,18 +1046,17 @@ export class TempleApp {
 
             <div class="panel-title" style="margin:10px 0 6px;font-size:13px">
               <span>主动技能栏（${state.player.activeSkills.length}/${MAX_ACTIVE_SKILLS}）</span>
-              <span class="panel-sub">快捷键 Q / W / E / R</span>
+              <span class="panel-sub">Q / W / E / R</span>
             </div>
             <div class="skill-list">${activeSlotsHtml}</div>
           </aside>
 
           <main class="panel board-panel">
-            ${targetBannerHtml}
             <div class="temple-board" style="grid-template-columns: repeat(${state.cols}, minmax(0, 1fr));">
               ${tilesHtml}
             </div>
-            <div class="board-footer-tip">
-              按键盘 <strong>Q / W / E / R</strong> 快捷释放主动技能；探索攒满经验自动升级三选一（每 5 级必出全技能），宝箱必掉本职业技能！
+            <div class="board-status-slot">
+              ${bottomStatusHtml}
             </div>
           </main>
 
@@ -867,19 +1064,19 @@ export class TempleApp {
             <div class="inv-section">
               <div class="panel-title">
                 <span>🔮 被动技能栏（${state.player.passiveSkills.length}/${MAX_PASSIVE_SKILLS}）</span>
-                <span class="panel-sub">自由搭配流派</span>
+                <button id="openBagSideBtn" class="btn-mini btn-mini-gold">背包 ${state.player.skillBag.length}/${MAX_SKILL_BAG}</button>
               </div>
               <div class="passive-slot-list">${passiveSlotsHtml}</div>
             </div>
 
             <div class="panel-title">
               <span>📜 探索日志</span>
-              <span class="panel-sub">Boss 距入口 ≥3 格</span>
+              <span class="panel-sub">已合成 ${state.synthesesDone} 次</span>
             </div>
             <div class="log-list">${logsHtml}</div>
             <div class="legend-box">
-              <div><strong>🧭 空白格数字</strong>：一次性感应最近未显露怪物的格数，该怪被翻出后数字即消失。</div>
-              <div><strong>👑 通关规则</strong>：击败本层 Boss 自动解封下层石门并掉落钥匙；钥匙用于开启技能宝箱！</div>
+              <div><strong>🧭 空白格数字</strong>：一次性感应最近隐藏怪距离，翻出该怪后数字消失。</div>
+              <div><strong>✨ 三合一合成</strong>：背包中 3 个同色技能可合成为高一阶品质（三选一）！</div>
             </div>
           </aside>
         </div>
@@ -900,15 +1097,167 @@ export class TempleApp {
       });
     });
 
+    this.root.querySelectorAll<HTMLButtonElement>('[data-unequip-idx]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const kind = btn.dataset.unequipKind === 'passive' ? 'passive' : 'active';
+        const res = unequipToBag(state, kind, Number(btn.dataset.unequipIdx));
+        if (res.sound) soundEngine.play(res.sound);
+        if (res.ok) this.persistCurrentGame();
+        else if (res.message) this.showToast(res.message);
+        this.render();
+      });
+    });
+
     this.root.querySelector('#cancelArmedBtn')?.addEventListener('click', () => {
       this.armedSlotIndex = null;
       this.render();
+    });
+
+    // Open / Close Skill Bag
+    const toggleBag = () => {
+      if (hasBlockingModal(state)) return;
+      this.bagOpen = !this.bagOpen;
+      this.swappingBagUid = null;
+      this.render();
+    };
+    this.root.querySelector('#openBagTopBtn')?.addEventListener('click', toggleBag);
+    this.root.querySelector('#openBagSideBtn')?.addEventListener('click', toggleBag);
+    this.root.querySelector('#closeBagBtn')?.addEventListener('click', () => {
+      this.bagOpen = false;
+      this.swappingBagUid = null;
+      this.render();
+    });
+
+    // Skill Bag actions
+    this.root.querySelectorAll<HTMLButtonElement>('[data-quick-synth]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const rarity = btn.dataset.quickSynth as RarityId;
+        const uids = state.player.skillBag
+          .filter((s) => s.rarity === rarity)
+          .slice(0, 3)
+          .map((s) => s.uid);
+        const res = startBagSynthesis(state, uids);
+        if (res.sound) soundEngine.play(res.sound);
+        if (res.ok) {
+          this.selectedSynthUids.clear();
+          this.swappingBagUid = null;
+          this.bagOpen = false;
+          this.persistCurrentGame();
+        } else if (res.message) {
+          this.showToast(res.message);
+        }
+        this.render();
+      });
+    });
+
+    this.root.querySelectorAll<HTMLButtonElement>('[data-synth-toggle]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const uid = btn.dataset.synthToggle || '';
+        if (this.selectedSynthUids.has(uid)) {
+          this.selectedSynthUids.delete(uid);
+        } else {
+          // If selecting a different rarity, clear previous selection automatically for UX convenience
+          const item = state.player.skillBag.find((s) => s.uid === uid);
+          if (item) {
+            const firstSelected = state.player.skillBag.find((s) => this.selectedSynthUids.has(s.uid));
+            if (firstSelected && firstSelected.rarity !== item.rarity) {
+              this.selectedSynthUids.clear();
+            }
+            if (this.selectedSynthUids.size < 3) {
+              this.selectedSynthUids.add(uid);
+            }
+          }
+        }
+        this.render();
+      });
+    });
+
+    this.root.querySelector('#manualSynthBtn')?.addEventListener('click', () => {
+      const res = startBagSynthesis(state, [...this.selectedSynthUids]);
+      if (res.sound) soundEngine.play(res.sound);
+      if (res.ok) {
+        this.selectedSynthUids.clear();
+        this.swappingBagUid = null;
+        this.bagOpen = false;
+        this.persistCurrentGame();
+      } else if (res.message) {
+        this.showToast(res.message);
+      }
+      this.render();
+    });
+
+    this.root.querySelectorAll<HTMLButtonElement>('[data-bag-equip]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const uid = btn.dataset.bagEquip || '';
+        const item = state.player.skillBag.find((s) => s.uid === uid);
+        if (!item) return;
+        const tpl = getSkillTemplate(item.skillId);
+        const bar = tpl.kind === 'active' ? state.player.activeSkills : state.player.passiveSkills;
+        const maxBar = tpl.kind === 'active' ? MAX_ACTIVE_SKILLS : MAX_PASSIVE_SKILLS;
+        const sameIdx = bar.findIndex((s) => s.skillId === item.skillId);
+
+        if (sameIdx >= 0 || bar.length < maxBar) {
+          const res = equipFromBag(state, uid);
+          if (res.sound) soundEngine.play(res.sound);
+          if (res.ok) {
+            this.selectedSynthUids.delete(uid);
+            this.swappingBagUid = null;
+            this.persistCurrentGame();
+          } else if (res.message) this.showToast(res.message);
+          this.render();
+        } else {
+          // Bar is full -> show slot swap picker inside bag modal
+          this.swappingBagUid = uid;
+          this.render();
+        }
+      });
+    });
+
+    this.root.querySelectorAll<HTMLButtonElement>('[data-swap-slot]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        if (!this.swappingBagUid) return;
+        const res = equipFromBag(state, this.swappingBagUid, Number(btn.dataset.swapSlot));
+        if (res.sound) soundEngine.play(res.sound);
+        if (res.ok) {
+          this.selectedSynthUids.delete(this.swappingBagUid);
+          this.swappingBagUid = null;
+          this.persistCurrentGame();
+        } else if (res.message) this.showToast(res.message);
+        this.render();
+      });
+    });
+
+    this.root.querySelector('#cancelSwapBtn')?.addEventListener('click', () => {
+      this.swappingBagUid = null;
+      this.render();
+    });
+
+    this.root.querySelectorAll<HTMLButtonElement>('[data-bag-discard]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const uid = btn.dataset.bagDiscard || '';
+        const res = discardFromBag(state, uid);
+        if (res.sound) soundEngine.play(res.sound);
+        this.selectedSynthUids.delete(uid);
+        this.persistCurrentGame();
+        this.render();
+      });
     });
 
     // Level-Up 3-Choice Modal
     this.root.querySelectorAll<HTMLButtonElement>('[data-choice-id]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const res = selectLevelUpChoice(state, btn.dataset.choiceId || '');
+        if (res.sound) soundEngine.play(res.sound);
+        this.persistCurrentGame();
+        this.render();
+      });
+    });
+
+    // Synthesis 3-Choice Modal
+    this.root.querySelectorAll<HTMLButtonElement>('[data-synth-pick]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const res = selectSynthesisChoice(state, btn.dataset.synthPick || '');
         if (res.sound) soundEngine.play(res.sound);
         this.persistCurrentGame();
         this.render();
@@ -930,24 +1279,24 @@ export class TempleApp {
       this.render();
     });
 
-    // Replace Skill Modal
-    this.root.querySelectorAll<HTMLButtonElement>('[data-replace-idx]').forEach((btn) => {
+    // Bag Overflow Modal
+    this.root.querySelectorAll<HTMLButtonElement>('[data-overflow-replace]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        const res = confirmSkillReplace(state, Number(btn.dataset.replaceIdx));
+        const res = resolveBagOverflow(state, btn.dataset.overflowReplace || null);
         if (res.sound) soundEngine.play(res.sound);
         this.persistCurrentGame();
         this.render();
       });
     });
 
-    this.root.querySelector('#cancelReplaceBtn')?.addEventListener('click', () => {
-      const res = confirmSkillReplace(state, null);
+    this.root.querySelector('#overflowDiscardBtn')?.addEventListener('click', () => {
+      const res = resolveBagOverflow(state, null);
       if (res.sound) soundEngine.play(res.sound);
       this.persistCurrentGame();
       this.render();
     });
 
-    // Topbar & End-of-Run Modal
+    // Topbar & End-of-Run
     this.root.querySelector('#copySeedBtn')?.addEventListener('click', () => {
       if (navigator.clipboard) void navigator.clipboard.writeText(state.seed);
       this.showToast(`已复制种子码：${state.seed}`);
@@ -963,6 +1312,7 @@ export class TempleApp {
       this.persistCurrentGame();
       this.screen = 'lobby';
       this.armedSlotIndex = null;
+      this.bagOpen = false;
       this.render();
     });
 
@@ -977,6 +1327,7 @@ export class TempleApp {
     this.root.querySelector('#modalLobbyBtn')?.addEventListener('click', () => {
       this.screen = 'lobby';
       this.armedSlotIndex = null;
+      this.bagOpen = false;
       this.render();
     });
   }

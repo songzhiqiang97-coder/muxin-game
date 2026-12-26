@@ -12,37 +12,38 @@ export const DIFFICULTY_META: DifficultyPresetMeta[] = [
   {
     id: 'easy',
     name: '轻松探索',
-    badge: '新手推荐',
-    description: '怪少血低、开局送 1 把钥匙，升级快且空白格 65% 显示怪距线索。',
+    badge: '入门体验',
+    description: '怪物血攻防温和、成长较快，适合熟悉三合一合成与翻板节奏。',
     color: '#67c288',
   },
   {
     id: 'normal',
     name: '标准试炼',
-    badge: '默认平衡',
-    description: '10 层 7×7 标准 20 分钟节奏，小怪每回合攻击，空白格 50% 显示怪距线索。',
+    badge: '策略运营',
+    description: '前期紧迫重运营（白绿技能+堆基础属性），中后期靠流派成型与合成通关第 10 层。',
     color: '#f5c973',
   },
   {
     id: 'hard',
     name: '遗迹挑战',
-    badge: '进阶策略',
-    description: '怪物数量与攻击明显上升，极度考验技能构筑搭配、优先清怪与钥匙分配。',
+    badge: '高压考验',
+    description: '怪物数量、血量与护甲大幅提升，走位决策或构筑稍差便会止步中层。',
     color: '#e87a48',
   },
   {
     id: 'nightmare',
     name: '古神噩梦',
-    badge: '硬核测试',
-    description: '高血高攻强压，空白格线索缩减至 35%，需要极品红/黄技能构筑通关。',
+    badge: '极限硬核',
+    description: '极致高压数值，必须精准运营属性并通过三合一合成出黄/红质变技能才能通关。',
     color: '#e04f5f',
   },
 ];
 
+// Grounded starting stats (no longer overpowered early game!)
 export const DEFAULT_ROLE_STATS: Record<RoleId, RoleStatOverride> = {
-  warrior: { baseHp: 82, baseAtk: 8, baseDef: 2, baseMaxMp: 7 },
-  mage: { baseHp: 68, baseAtk: 7, baseDef: 1, baseMaxMp: 9 },
-  cleric: { baseHp: 74, baseAtk: 7, baseDef: 2, baseMaxMp: 8 },
+  warrior: { baseHp: 58, baseAtk: 6, baseDef: 1, baseMaxMp: 6 },
+  mage: { baseHp: 52, baseAtk: 6, baseDef: 1, baseMaxMp: 8 },
+  cleric: { baseHp: 45, baseAtk: 4, baseDef: 0, baseMaxMp: 7 },
 };
 
 function cloneRoleStats(src: Record<RoleId, RoleStatOverride>): Record<RoleId, RoleStatOverride> {
@@ -55,29 +56,29 @@ function cloneRoleStats(src: Record<RoleId, RoleStatOverride>): Record<RoleId, R
 
 export function getDifficultyPreset(difficulty: DifficultyId): BalanceConfig {
   const base: BalanceConfig = {
-    version: 3,
+    version: 4,
     difficulty: 'normal',
     maxFloors: 10,
     soloBoardSize: 7,
     coopBoardSize: 9,
     bossMinDistance: 3,
     emptyClueChance: 0.5,
-    baseMonstersPerFloor: 7,
+    baseMonstersPerFloor: 10,
     monstersPerFloorStep: 0.55,
     chestsPerFloor: 2,
-    extraKeysPerFloor: 1,
-    startingKeys: 0,
     monsterAttackInterval: 1,
     bossAttackInterval: 2,
-    monsterHpMult: 1.0,
-    monsterAtkMult: 1.0,
-    bossHpMult: 1.0,
-    bossAtkMult: 1.0,
+    monsterHpMult: 0.96,
+    monsterAtkMult: 0.92,
+    monsterDefMult: 1.0,
+    bossHpMult: 0.95,
+    bossAtkMult: 0.92,
+    bossDefMult: 1.0,
     epRewardMult: 1.0,
-    baseXpToLevel: 30,
-    xpStepPerLevel: 16,
-    rarityLevelBonus: 1.15,
-    rarityFloorBonus: 1.65,
+    baseXpToLevel: 36,
+    xpStepPerLevel: 22,
+    rarityLevelBonus: 0.72,
+    rarityFloorBonus: 1.25,
     roleStats: cloneRoleStats(DEFAULT_ROLE_STATS),
   };
 
@@ -86,18 +87,17 @@ export function getDifficultyPreset(difficulty: DifficultyId): BalanceConfig {
       ...base,
       difficulty: 'easy',
       emptyClueChance: 0.65,
-      baseMonstersPerFloor: 6,
-      monstersPerFloorStep: 0.4,
-      chestsPerFloor: 3,
-      extraKeysPerFloor: 2,
-      startingKeys: 1,
+      baseMonstersPerFloor: 8,
+      monstersPerFloorStep: 0.45,
+      chestsPerFloor: 2,
       monsterHpMult: 0.8,
       monsterAtkMult: 0.78,
-      bossHpMult: 0.82,
-      bossAtkMult: 0.8,
-      epRewardMult: 1.25,
-      baseXpToLevel: 26,
-      rarityFloorBonus: 1.9,
+      monsterDefMult: 0.75,
+      bossHpMult: 0.8,
+      bossAtkMult: 0.78,
+      bossDefMult: 0.75,
+      epRewardMult: 1.2,
+      baseXpToLevel: 28,
     };
   }
 
@@ -106,15 +106,15 @@ export function getDifficultyPreset(difficulty: DifficultyId): BalanceConfig {
       ...base,
       difficulty: 'hard',
       emptyClueChance: 0.45,
-      baseMonstersPerFloor: 8,
+      baseMonstersPerFloor: 11,
       monstersPerFloorStep: 0.65,
       chestsPerFloor: 2,
-      extraKeysPerFloor: 1,
-      startingKeys: 0,
-      monsterHpMult: 1.25,
-      monsterAtkMult: 1.22,
-      bossHpMult: 1.3,
-      bossAtkMult: 1.25,
+      monsterHpMult: 1.2,
+      monsterAtkMult: 1.18,
+      monsterDefMult: 1.2,
+      bossHpMult: 1.25,
+      bossAtkMult: 1.2,
+      bossDefMult: 1.2,
       epRewardMult: 1.0,
     };
   }
@@ -124,15 +124,15 @@ export function getDifficultyPreset(difficulty: DifficultyId): BalanceConfig {
       ...base,
       difficulty: 'nightmare',
       emptyClueChance: 0.35,
-      baseMonstersPerFloor: 9,
+      baseMonstersPerFloor: 12,
       monstersPerFloorStep: 0.75,
       chestsPerFloor: 2,
-      extraKeysPerFloor: 1,
-      startingKeys: 0,
-      monsterHpMult: 1.5,
-      monsterAtkMult: 1.45,
-      bossHpMult: 1.6,
-      bossAtkMult: 1.5,
+      monsterHpMult: 1.4,
+      monsterAtkMult: 1.35,
+      monsterDefMult: 1.4,
+      bossHpMult: 1.45,
+      bossAtkMult: 1.38,
+      bossDefMult: 1.4,
       epRewardMult: 0.95,
     };
   }
@@ -169,7 +169,7 @@ export async function loadStaticBalanceConfig(): Promise<void> {
     const res = await fetch('./balance-config.json', { cache: 'no-store' });
     if (!res.ok) return;
     const data = (await res.json()) as Partial<BalanceConfig>;
-    if (data && data.version === 3 && typeof data.maxFloors === 'number') {
+    if (data && data.version === 4 && typeof data.maxFloors === 'number') {
       setActiveBalanceConfig(data as BalanceConfig);
     }
   } catch {
@@ -216,7 +216,7 @@ export function startTunerBridge(
         onConnectionChange(true);
       }
 
-      if (payload.config && payload.config.version === 3 && payload.revision !== lastTunerRevision) {
+      if (payload.config && payload.config.version === 4 && payload.revision !== lastTunerRevision) {
         lastTunerRevision = payload.revision;
         setActiveBalanceConfig(payload.config);
         onConfigUpdate(activeConfig);

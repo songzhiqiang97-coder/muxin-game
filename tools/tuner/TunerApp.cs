@@ -31,14 +31,14 @@ namespace RelicTrialTuner
         public int baseMonstersPerFloor { get; set; }
         public double monstersPerFloorStep { get; set; }
         public int chestsPerFloor { get; set; }
-        public int extraKeysPerFloor { get; set; }
-        public int startingKeys { get; set; }
         public int monsterAttackInterval { get; set; }
         public int bossAttackInterval { get; set; }
         public double monsterHpMult { get; set; }
         public double monsterAtkMult { get; set; }
+        public double monsterDefMult { get; set; }
         public double bossHpMult { get; set; }
         public double bossAtkMult { get; set; }
+        public double bossDefMult { get; set; }
         public double epRewardMult { get; set; }
         public int baseXpToLevel { get; set; }
         public int xpStepPerLevel { get; set; }
@@ -75,7 +75,6 @@ namespace RelicTrialTuner
         private int _cheatSeq = 0;
         private LiveCheatCommand _latestCheat = null;
 
-        // Tab 1 - Global & Map
         private ComboBox _cboDifficulty;
         private NumericUpDown _numMaxFloors;
         private NumericUpDown _numSoloSize;
@@ -85,28 +84,23 @@ namespace RelicTrialTuner
         private NumericUpDown _numBaseMonsters;
         private NumericUpDown _numMonsterStep;
         private NumericUpDown _numChests;
-        private NumericUpDown _numExtraKeys;
-        private NumericUpDown _numStartKeys;
 
-        // Tab 2 - Monsters, XP & Rarity Luck
         private NumericUpDown _numMonsterInterval;
         private NumericUpDown _numBossInterval;
         private NumericUpDown _numMonsterHpMult;
         private NumericUpDown _numMonsterAtkMult;
+        private NumericUpDown _numMonsterDefMult;
         private NumericUpDown _numBossHpMult;
         private NumericUpDown _numBossAtkMult;
+        private NumericUpDown _numBossDefMult;
         private NumericUpDown _numEpMult;
         private NumericUpDown _numBaseXp;
         private NumericUpDown _numXpStep;
         private NumericUpDown _numRarityLvBonus;
         private NumericUpDown _numRarityFloorBonus;
 
-        // Tab 3 - 3 Roles Base Stats
         private readonly Dictionary<string, NumericUpDown[]> _roleControls = new Dictionary<string, NumericUpDown[]>();
-
-        // Tab 4 - Live Cheats
         private NumericUpDown _numJumpFloor;
-
         private Label _lblStatus;
 
         private static readonly string[][] RoleMeta = new string[][]
@@ -128,9 +122,9 @@ namespace RelicTrialTuner
             _configPath = Path.Combine(exeDir, "public", "balance-config.json");
             _config = LoadOrDefaultConfig();
 
-            Text = "遗迹试炼 · 数值修改器与实时调试工具 (V0.3)";
-            Size = new Size(780, 650);
-            MinimumSize = new Size(740, 600);
+            Text = "遗迹试炼 · 数值修改器与实时调试工具 (V0.4 合成运营版)";
+            Size = new Size(790, 680);
+            MinimumSize = new Size(750, 620);
             StartPosition = FormStartPosition.CenterScreen;
             BackColor = BgDark;
             ForeColor = TextMain;
@@ -145,34 +139,34 @@ namespace RelicTrialTuner
         {
             var cfg = new BalanceConfig
             {
-                version = 3,
+                version = 4,
                 difficulty = "normal",
                 maxFloors = 10,
                 soloBoardSize = 7,
                 coopBoardSize = 9,
                 bossMinDistance = 3,
                 emptyClueChance = 0.50,
-                baseMonstersPerFloor = 7,
+                baseMonstersPerFloor = 10,
                 monstersPerFloorStep = 0.55,
                 chestsPerFloor = 2,
-                extraKeysPerFloor = 1,
-                startingKeys = 0,
                 monsterAttackInterval = 1,
                 bossAttackInterval = 2,
-                monsterHpMult = 1.0,
-                monsterAtkMult = 1.0,
-                bossHpMult = 1.0,
-                bossAtkMult = 1.0,
+                monsterHpMult = 0.96,
+                monsterAtkMult = 0.92,
+                monsterDefMult = 1.0,
+                bossHpMult = 0.95,
+                bossAtkMult = 0.92,
+                bossDefMult = 1.0,
                 epRewardMult = 1.0,
-                baseXpToLevel = 30,
-                xpStepPerLevel = 16,
-                rarityLevelBonus = 1.15,
-                rarityFloorBonus = 1.65,
+                baseXpToLevel = 36,
+                xpStepPerLevel = 22,
+                rarityLevelBonus = 0.72,
+                rarityFloorBonus = 1.25,
                 roleStats = new Dictionary<string, RoleStatOverride>
                 {
-                    { "warrior", new RoleStatOverride { baseHp = 82, baseAtk = 8, baseDef = 2, baseMaxMp = 7 } },
-                    { "mage",    new RoleStatOverride { baseHp = 68, baseAtk = 7, baseDef = 1, baseMaxMp = 9 } },
-                    { "cleric",  new RoleStatOverride { baseHp = 74, baseAtk = 7, baseDef = 2, baseMaxMp = 8 } },
+                    { "warrior", new RoleStatOverride { baseHp = 58, baseAtk = 6, baseDef = 1, baseMaxMp = 6 } },
+                    { "mage",    new RoleStatOverride { baseHp = 52, baseAtk = 6, baseDef = 1, baseMaxMp = 8 } },
+                    { "cleric",  new RoleStatOverride { baseHp = 45, baseAtk = 4, baseDef = 0, baseMaxMp = 7 } },
                 }
             };
 
@@ -180,47 +174,42 @@ namespace RelicTrialTuner
             {
                 cfg.difficulty = "easy";
                 cfg.emptyClueChance = 0.65;
-                cfg.baseMonstersPerFloor = 6;
-                cfg.monstersPerFloorStep = 0.40;
-                cfg.chestsPerFloor = 3;
-                cfg.extraKeysPerFloor = 2;
-                cfg.startingKeys = 1;
+                cfg.baseMonstersPerFloor = 8;
+                cfg.monstersPerFloorStep = 0.45;
                 cfg.monsterHpMult = 0.80;
                 cfg.monsterAtkMult = 0.78;
-                cfg.bossHpMult = 0.82;
-                cfg.bossAtkMult = 0.80;
-                cfg.epRewardMult = 1.25;
-                cfg.baseXpToLevel = 26;
-                cfg.rarityFloorBonus = 1.90;
+                cfg.monsterDefMult = 0.75;
+                cfg.bossHpMult = 0.80;
+                cfg.bossAtkMult = 0.78;
+                cfg.bossDefMult = 0.75;
+                cfg.epRewardMult = 1.20;
+                cfg.baseXpToLevel = 28;
             }
             else if (difficulty == "hard")
             {
                 cfg.difficulty = "hard";
                 cfg.emptyClueChance = 0.45;
-                cfg.baseMonstersPerFloor = 8;
+                cfg.baseMonstersPerFloor = 11;
                 cfg.monstersPerFloorStep = 0.65;
-                cfg.chestsPerFloor = 2;
-                cfg.extraKeysPerFloor = 1;
-                cfg.startingKeys = 0;
-                cfg.monsterHpMult = 1.25;
-                cfg.monsterAtkMult = 1.22;
-                cfg.bossHpMult = 1.30;
-                cfg.bossAtkMult = 1.25;
-                cfg.epRewardMult = 1.00;
+                cfg.monsterHpMult = 1.20;
+                cfg.monsterAtkMult = 1.18;
+                cfg.monsterDefMult = 1.20;
+                cfg.bossHpMult = 1.25;
+                cfg.bossAtkMult = 1.20;
+                cfg.bossDefMult = 1.20;
             }
             else if (difficulty == "nightmare")
             {
                 cfg.difficulty = "nightmare";
                 cfg.emptyClueChance = 0.35;
-                cfg.baseMonstersPerFloor = 9;
+                cfg.baseMonstersPerFloor = 12;
                 cfg.monstersPerFloorStep = 0.75;
-                cfg.chestsPerFloor = 2;
-                cfg.extraKeysPerFloor = 1;
-                cfg.startingKeys = 0;
-                cfg.monsterHpMult = 1.50;
-                cfg.monsterAtkMult = 1.45;
-                cfg.bossHpMult = 1.60;
-                cfg.bossAtkMult = 1.50;
+                cfg.monsterHpMult = 1.40;
+                cfg.monsterAtkMult = 1.35;
+                cfg.monsterDefMult = 1.40;
+                cfg.bossHpMult = 1.45;
+                cfg.bossAtkMult = 1.38;
+                cfg.bossDefMult = 1.40;
                 cfg.epRewardMult = 0.95;
             }
 
@@ -236,7 +225,7 @@ namespace RelicTrialTuner
                 {
                     string txt = File.ReadAllText(_configPath, Encoding.UTF8);
                     var loaded = _json.Deserialize<BalanceConfig>(txt);
-                    if (loaded != null && loaded.version == 3 && loaded.maxFloors > 0)
+                    if (loaded != null && loaded.version == 4 && loaded.maxFloors > 0)
                     {
                         if (loaded.roleStats == null) loaded.roleStats = def.roleStats;
                         foreach (var kv in def.roleStats)
@@ -257,7 +246,7 @@ namespace RelicTrialTuner
             var header = new Panel { Dock = DockStyle.Top, Height = 64, BackColor = BgPanel, Padding = new Padding(16, 10, 16, 8) };
             var lblTitle = new Label
             {
-                Text = "遗迹试炼 · 实时数值修改器 (V0.3 技能构筑版)",
+                Text = "遗迹试炼 · 实时数值修改器 (V0.4 合成运营版)",
                 Font = new Font("Microsoft YaHei UI", 13.5f, FontStyle.Bold),
                 ForeColor = Gold,
                 AutoSize = true,
@@ -265,7 +254,7 @@ namespace RelicTrialTuner
             };
             var lblSub = new Label
             {
-                Text = "打开即自动联动网页游戏（localhost:5174），可调地图/怪/经验升级/6阶品质权重，或直接触发升级与宝箱测试",
+                Text = "支持热调怪物血/攻/防倍率、品质曲线、经验曲线与三职业初始属性，并支持实时战局指令测试",
                 Font = new Font("Microsoft YaHei UI", 8.5f),
                 ForeColor = TextMuted,
                 AutoSize = true,
@@ -286,7 +275,7 @@ namespace RelicTrialTuner
             {
                 _config = CreatePreset("normal");
                 PopulateControlsFromConfig(_config);
-                ApplyAndSave("已还原标准试炼默认数值并同步！");
+                ApplyAndSave("已还原 V0.4 标准默认值并同步！");
             };
 
             _lblStatus = new Label
@@ -349,16 +338,14 @@ namespace RelicTrialTuner
             presetRow.Controls.Add(btnLoadPreset);
 
             var grid = CreateParamTable();
-            _numMaxFloors = AddRow(grid, "总层数（默认 10 层 / 20分钟一局）", 1, 100, 0, 1);
-            _numSoloSize = AddRow(grid, "单人每层棋盘边长（默认 7 即 7×7）", 5, 11, 0, 1);
-            _numCoopSize = AddRow(grid, "联机每层棋盘边长（默认 9 即 9×9）", 5, 12, 0, 1);
+            _numMaxFloors = AddRow(grid, "总层数（默认 10 层）", 1, 100, 0, 1);
+            _numSoloSize = AddRow(grid, "单人棋盘边长（默认 7 即 7×7）", 5, 11, 0, 1);
+            _numCoopSize = AddRow(grid, "联机棋盘边长（默认 9 即 9×9）", 5, 12, 0, 1);
             _numBossDist = AddRow(grid, "Boss 距离入口最小安全半径（格）", 1, 6, 0, 1);
-            _numCluePct = AddRow(grid, "空白地板显示最近怪物距离概率 (%)", 0, 100, 0, 5);
-            _numBaseMonsters = AddRow(grid, "第 1 层基础普通小怪数量", 1, 25, 0, 1);
+            _numCluePct = AddRow(grid, "空白地板一次性怪距提示概率 (%)", 0, 100, 0, 5);
+            _numBaseMonsters = AddRow(grid, "第 1 层基础普通小怪数量（默认 10）", 1, 25, 0, 1);
             _numMonsterStep = AddRow(grid, "每深入 1 层增加的小怪数量", 0, 3, 2, 0.1m);
-            _numChests = AddRow(grid, "每层职业技能宝箱数量（需 1 钥匙开启）", 0, 10, 0, 1);
-            _numExtraKeys = AddRow(grid, "每层额外散落钥匙数（Boss 必另掉 1 把）", 0, 8, 0, 1);
-            _numStartKeys = AddRow(grid, "开局初始赠送钥匙数量", 0, 10, 0, 1);
+            _numChests = AddRow(grid, "每层宝箱数量（钥匙自动严格匹配：Boss 1 把 + 地图 N-1 把）", 1, 8, 0, 1);
 
             page.Controls.Add(grid);
             page.Controls.Add(presetRow);
@@ -367,20 +354,22 @@ namespace RelicTrialTuner
 
         private TabPage BuildMonsterAndRarityTab()
         {
-            var page = new TabPage("怪物、升级与品质掉率") { BackColor = BgDark, ForeColor = TextMain, AutoScroll = true, Padding = new Padding(14) };
+            var page = new TabPage("怪物、升级与品质曲线") { BackColor = BgDark, ForeColor = TextMain, AutoScroll = true, Padding = new Padding(14) };
             var grid = CreateParamTable();
 
             _numMonsterInterval = AddRow(grid, "普通小怪攻击间隔回合数（默认 1 = 每回合攻击）", 1, 5, 0, 1);
-            _numBossInterval = AddRow(grid, "每层 Boss 攻击间隔回合数（默认 2）", 1, 5, 0, 1);
-            _numMonsterHpMult = AddRow(grid, "普通小怪血量倍率（1.0 为标准）", 0.2m, 5.0m, 2, 0.05m);
-            _numMonsterAtkMult = AddRow(grid, "普通小怪攻击倍率（1.0 为标准）", 0.2m, 5.0m, 2, 0.05m);
-            _numBossHpMult = AddRow(grid, "Boss 血量倍率（1.0 为标准）", 0.2m, 5.0m, 2, 0.05m);
-            _numBossAtkMult = AddRow(grid, "Boss 攻击倍率（1.0 为标准）", 0.2m, 5.0m, 2, 0.05m);
+            _numBossInterval = AddRow(grid, "Boss 攻击间隔回合数（默认 2）", 1, 5, 0, 1);
+            _numMonsterHpMult = AddRow(grid, "普通小怪血量倍率", 0.2m, 5.0m, 2, 0.05m);
+            _numMonsterAtkMult = AddRow(grid, "普通小怪攻击倍率", 0.2m, 5.0m, 2, 0.05m);
+            _numMonsterDefMult = AddRow(grid, "普通小怪防御/护甲倍率", 0.0m, 5.0m, 2, 0.1m);
+            _numBossHpMult = AddRow(grid, "Boss 血量倍率", 0.2m, 5.0m, 2, 0.05m);
+            _numBossAtkMult = AddRow(grid, "Boss 攻击倍率", 0.2m, 5.0m, 2, 0.05m);
+            _numBossDefMult = AddRow(grid, "Boss 防御/护甲倍率", 0.0m, 5.0m, 2, 0.1m);
             _numEpMult = AddRow(grid, "探索经验获取倍率", 0.2m, 5.0m, 2, 0.1m);
-            _numBaseXp = AddRow(grid, "1→2 级升级所需基础探索经验", 10, 200, 0, 2);
-            _numXpStep = AddRow(grid, "每升 1 级额外增加的经验门槛", 0, 100, 0, 2);
-            _numRarityLvBonus = AddRow(grid, "每升 1 级增加的高品质掉率权重（越大越容易出紫/黄/红）", 0, 10, 2, 0.15m);
-            _numRarityFloorBonus = AddRow(grid, "每深入 1 层增加的高品质掉率权重", 0, 10, 2, 0.15m);
+            _numBaseXp = AddRow(grid, "1→2 级所需基础经验", 10, 200, 0, 2);
+            _numXpStep = AddRow(grid, "每升 1 级递增经验门槛", 0, 100, 0, 2);
+            _numRarityLvBonus = AddRow(grid, "每升 1 级增加的品质进阶权重（控制蓝/紫/黄/红出现节奏）", 0, 5, 2, 0.1m);
+            _numRarityFloorBonus = AddRow(grid, "每深入 1 层增加的品质进阶权重", 0, 5, 2, 0.1m);
 
             page.Controls.Add(grid);
             return page;
@@ -405,7 +394,7 @@ namespace RelicTrialTuner
             table.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 16));
             table.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 16));
 
-            string[] headers = { "职业", "基础血量", "基础攻击", "基础护甲", "基础魔力" };
+            string[] headers = { "职业", "基础血量", "基础攻击", "基础防御", "基础魔力" };
             for (int c = 0; c < headers.Length; c++)
             {
                 table.Controls.Add(new Label
@@ -458,27 +447,21 @@ namespace RelicTrialTuner
 
             var tip = new Label
             {
-                Text = "在浏览器打开游戏进入一局后，点击下方按钮 1 秒内生效（快速测试升级三选一、每5级全技能、满槽替换与各层 Boss）：",
+                Text = "在浏览器打开游戏进入一局后，点击下方按钮 1 秒内生效（快速测试升级三选一、技能背包三合一合成与各层 Boss）：",
                 Dock = DockStyle.Top,
                 Height = 38,
                 ForeColor = Gold
             };
 
-            var flow = new FlowLayoutPanel
-            {
-                Dock = DockStyle.Top,
-                AutoSize = true,
-                WrapContents = true,
-                Padding = new Padding(0, 8, 0, 8)
-            };
+            var flow = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, WrapContents = true, Padding = new Padding(0, 8, 0, 8) };
 
             AddCheatBtn(flow, "⬆️ 立即升 1 级 (弹出三选一)", Color.FromArgb(182, 126, 28), "force_level_up", 1);
             AddCheatBtn(flow, "🎁 立即开 1 个职业技能宝箱", Color.FromArgb(132, 68, 178), "grant_skill_chest", 1);
             AddCheatBtn(flow, "❤️ 回满血蓝 (+20护盾)", Color.FromArgb(46, 125, 86), "full_restore", 1);
-            AddCheatBtn(flow, "🔑 神庙钥匙 +5", Color.FromArgb(160, 114, 34), "add_keys", 5);
-            AddCheatBtn(flow, "✨ 探索经验 +120", Color.FromArgb(94, 112, 42), "add_ep", 120);
+            AddCheatBtn(flow, "🔑 宝箱钥匙 +5", Color.FromArgb(160, 114, 34), "add_keys", 5);
+            AddCheatBtn(flow, "✨ 探索经验 +150", Color.FromArgb(94, 112, 42), "add_ep", 150);
             AddCheatBtn(flow, "⚔️ 当前攻击 +5", Color.FromArgb(156, 56, 52), "add_atk", 5);
-            AddCheatBtn(flow, "🛡️ 当前护甲 +3", Color.FromArgb(52, 98, 145), "add_def", 3);
+            AddCheatBtn(flow, "🛡️ 当前防御 +3", Color.FromArgb(52, 98, 145), "add_def", 3);
             AddCheatBtn(flow, "👁️ 全图透视翻开全部石板", Color.FromArgb(44, 114, 128), "reveal_all", 1);
             AddCheatBtn(flow, "💥 秒杀本层全部怪物", Color.FromArgb(172, 42, 42), "kill_all_monsters", 1);
 
@@ -528,17 +511,11 @@ namespace RelicTrialTuner
         private NumericUpDown AddRow(TableLayoutPanel grid, string label, decimal min, decimal max, int decimals, decimal inc)
         {
             int row = grid.RowCount++;
-            grid.RowStyles.Add(new RowStyle(SizeType.Absolute, 34));
-            var lbl = new Label
-            {
-                Text = label,
-                Dock = DockStyle.Fill,
-                TextAlign = ContentAlignment.MiddleLeft,
-                ForeColor = TextMain
-            };
+            grid.RowStyles.Add(new RowStyle(SizeType.Absolute, 33));
+            var lbl = new Label { Text = label, Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, ForeColor = TextMain };
             var num = MakeNumeric(min, max, decimals, inc);
             num.Dock = DockStyle.Fill;
-            num.Margin = new Padding(4, 4, 4, 4);
+            num.Margin = new Padding(4, 3, 4, 3);
             grid.Controls.Add(lbl, 0, row);
             grid.Controls.Add(num, 1, row);
             return num;
@@ -606,15 +583,15 @@ namespace RelicTrialTuner
             _numBaseMonsters.Value = ClampNum(_numBaseMonsters, cfg.baseMonstersPerFloor);
             _numMonsterStep.Value = ClampNum(_numMonsterStep, (decimal)cfg.monstersPerFloorStep);
             _numChests.Value = ClampNum(_numChests, cfg.chestsPerFloor);
-            _numExtraKeys.Value = ClampNum(_numExtraKeys, cfg.extraKeysPerFloor);
-            _numStartKeys.Value = ClampNum(_numStartKeys, cfg.startingKeys);
 
             _numMonsterInterval.Value = ClampNum(_numMonsterInterval, cfg.monsterAttackInterval);
             _numBossInterval.Value = ClampNum(_numBossInterval, cfg.bossAttackInterval);
             _numMonsterHpMult.Value = ClampNum(_numMonsterHpMult, (decimal)cfg.monsterHpMult);
             _numMonsterAtkMult.Value = ClampNum(_numMonsterAtkMult, (decimal)cfg.monsterAtkMult);
+            _numMonsterDefMult.Value = ClampNum(_numMonsterDefMult, (decimal)cfg.monsterDefMult);
             _numBossHpMult.Value = ClampNum(_numBossHpMult, (decimal)cfg.bossHpMult);
             _numBossAtkMult.Value = ClampNum(_numBossAtkMult, (decimal)cfg.bossAtkMult);
+            _numBossDefMult.Value = ClampNum(_numBossDefMult, (decimal)cfg.bossDefMult);
             _numEpMult.Value = ClampNum(_numEpMult, (decimal)cfg.epRewardMult);
             _numBaseXp.Value = ClampNum(_numBaseXp, cfg.baseXpToLevel);
             _numXpStep.Value = ClampNum(_numXpStep, cfg.xpStepPerLevel);
@@ -650,7 +627,7 @@ namespace RelicTrialTuner
 
             return new BalanceConfig
             {
-                version = 3,
+                version = 4,
                 difficulty = SelectedDifficultyId(),
                 maxFloors = (int)_numMaxFloors.Value,
                 soloBoardSize = (int)_numSoloSize.Value,
@@ -660,14 +637,14 @@ namespace RelicTrialTuner
                 baseMonstersPerFloor = (int)_numBaseMonsters.Value,
                 monstersPerFloorStep = Math.Round((double)_numMonsterStep.Value, 2),
                 chestsPerFloor = (int)_numChests.Value,
-                extraKeysPerFloor = (int)_numExtraKeys.Value,
-                startingKeys = (int)_numStartKeys.Value,
                 monsterAttackInterval = (int)_numMonsterInterval.Value,
                 bossAttackInterval = (int)_numBossInterval.Value,
                 monsterHpMult = Math.Round((double)_numMonsterHpMult.Value, 2),
                 monsterAtkMult = Math.Round((double)_numMonsterAtkMult.Value, 2),
+                monsterDefMult = Math.Round((double)_numMonsterDefMult.Value, 2),
                 bossHpMult = Math.Round((double)_numBossHpMult.Value, 2),
                 bossAtkMult = Math.Round((double)_numBossAtkMult.Value, 2),
+                bossDefMult = Math.Round((double)_numBossDefMult.Value, 2),
                 epRewardMult = Math.Round((double)_numEpMult.Value, 2),
                 baseXpToLevel = (int)_numBaseXp.Value,
                 xpStepPerLevel = (int)_numXpStep.Value,
@@ -688,17 +665,13 @@ namespace RelicTrialTuner
             try
             {
                 string dir = Path.GetDirectoryName(_configPath);
-                if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
-                {
-                    Directory.CreateDirectory(dir);
-                }
-                string json = _json.Serialize(_config);
-                File.WriteAllText(_configPath, json, Encoding.UTF8);
-                SetStatus(customMsg ?? ("✅ 已保存至 balance-config.json 并实时同步到游戏（" + DateTime.Now.ToString("HH:mm:ss", CultureInfo.InvariantCulture) + "）"));
+                if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir)) Directory.CreateDirectory(dir);
+                File.WriteAllText(_configPath, _json.Serialize(_config), Encoding.UTF8);
+                SetStatus(customMsg ?? ("✅ 已保存至 balance-config.json 并实时同步（" + DateTime.Now.ToString("HH:mm:ss", CultureInfo.InvariantCulture) + "）"));
             }
             catch (Exception ex)
             {
-                SetStatus("⚠️ 内存已同步到游戏，但写文件失败：" + ex.Message);
+                SetStatus("⚠️ 内存已同步，写文件失败：" + ex.Message);
             }
         }
 
@@ -707,23 +680,14 @@ namespace RelicTrialTuner
             lock (_syncLock)
             {
                 _cheatSeq++;
-                _latestCheat = new LiveCheatCommand
-                {
-                    id = _cheatSeq,
-                    action = action,
-                    value = value
-                };
+                _latestCheat = new LiveCheatCommand { id = _cheatSeq, action = action, value = value };
             }
             SetStatus("⚡ 已发送实时战局指令 [" + action + "]（约 1 秒内在游戏生效）");
         }
 
         private void SetStatus(string msg)
         {
-            if (InvokeRequired)
-            {
-                BeginInvoke(new Action<string>(SetStatus), msg);
-                return;
-            }
+            if (InvokeRequired) { BeginInvoke(new Action<string>(SetStatus), msg); return; }
             _lblStatus.Text = msg;
         }
 
@@ -734,13 +698,12 @@ namespace RelicTrialTuner
                 _listener = new HttpListener();
                 _listener.Prefixes.Add("http://127.0.0.1:5174/");
                 _listener.Start();
-
                 _serverThread = new Thread(ServerLoop) { IsBackground = true };
                 _serverThread.Start();
             }
             catch (Exception ex)
             {
-                SetStatus("⚠️ 本地同步端口 5174 启动失败（可能已多开）：" + ex.Message);
+                SetStatus("⚠️ 本地同步端口 5174 启动失败：" + ex.Message);
             }
         }
 
@@ -755,35 +718,17 @@ namespace RelicTrialTuner
                     res.Headers.Add("Access-Control-Allow-Origin", "*");
                     res.Headers.Add("Access-Control-Allow-Methods", "GET, OPTIONS");
                     res.Headers.Add("Access-Control-Allow-Headers", "Content-Type");
-
-                    if (ctx.Request.HttpMethod == "OPTIONS")
-                    {
-                        res.StatusCode = 204;
-                        res.Close();
-                        continue;
-                    }
+                    if (ctx.Request.HttpMethod == "OPTIONS") { res.StatusCode = 204; res.Close(); continue; }
 
                     TunerSyncPayload payload;
-                    lock (_syncLock)
-                    {
-                        payload = new TunerSyncPayload
-                        {
-                            revision = _revision,
-                            config = _config,
-                            cheat = _latestCheat
-                        };
-                    }
-
+                    lock (_syncLock) { payload = new TunerSyncPayload { revision = _revision, config = _config, cheat = _latestCheat }; }
                     byte[] buf = Encoding.UTF8.GetBytes(_json.Serialize(payload));
                     res.ContentType = "application/json; charset=utf-8";
                     res.ContentLength64 = buf.Length;
                     res.OutputStream.Write(buf, 0, buf.Length);
                     res.Close();
                 }
-                catch
-                {
-                    if (!_running) break;
-                }
+                catch { if (!_running) break; }
             }
         }
 
