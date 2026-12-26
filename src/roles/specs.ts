@@ -1,3 +1,4 @@
+import { getActiveBalanceConfig } from '../core/balance';
 import type { RoleId, SpecDef, SpecId } from '../core/types';
 
 export interface RoleMeta {
@@ -23,7 +24,7 @@ export const ROLES: RoleMeta[] = [
     name: '法师',
     title: '奥术学者',
     color: '#4ea8de',
-    tagline: '冰系冻结倒计时解封石板，或火系范围爆破清场',
+    tagline: '冰系冻结控场解封，或火系范围爆破清场',
     specs: ['mage_ice', 'mage_fire'],
   },
   {
@@ -36,7 +37,7 @@ export const ROLES: RoleMeta[] = [
   },
 ];
 
-export const SPECS: Record<SpecId, SpecDef> = {
+const BASE_SPECS: Record<SpecId, SpecDef> = {
   warrior_shield: {
     id: 'warrior_shield',
     roleId: 'warrior',
@@ -44,12 +45,12 @@ export const SPECS: Record<SpecId, SpecDef> = {
     name: '盾甲流派',
     subtitle: '血厚防高 · 承伤反震',
     accentColor: '#d98a43',
-    baseHp: 78,
-    baseAtk: 6,
+    baseHp: 90,
+    baseAtk: 7,
     baseDef: 3,
-    baseMaxMp: 6,
+    baseMaxMp: 7,
     passiveName: '铁壁反震',
-    passiveDesc: '拥有护盾时受到怪物攻击，反弹（3 + 护甲 + 专精×2）点伤害。',
+    passiveDesc: '拥有护盾时受到怪物攻击，反弹（4 + 护甲 + 专精×2）点伤害。',
     skills: [
       {
         id: 'raise_shield',
@@ -58,7 +59,7 @@ export const SPECS: Record<SpecId, SpecDef> = {
         targetType: 'none',
         endsTurn: false,
         icon: 'shield',
-        description: '不消耗回合：立刻获得（10 + 护甲×2 + 专精×3）点护盾，本轮受伤害减半。',
+        description: '瞬发（不耗回合）：立刻获得（12 + 护甲×2 + 专精×3）点护盾，本轮受伤害减半。',
       },
       {
         id: 'shield_bash',
@@ -78,12 +79,12 @@ export const SPECS: Record<SpecId, SpecDef> = {
     name: '猛攻流派',
     subtitle: '伤害高 · 血量少 · 斩杀连动',
     accentColor: '#e04f4f',
-    baseHp: 50,
-    baseAtk: 10,
+    baseHp: 62,
+    baseAtk: 11,
     baseDef: 1,
-    baseMaxMp: 6,
+    baseMaxMp: 7,
     passiveName: '斩杀连动',
-    passiveDesc: '击杀怪物时本次行动不推进怪物倒计时，并顺带震碎该怪周围 1 块未翻石板！',
+    passiveDesc: '击杀怪物时本次行动不触发怪物回合，并顺带震碎该怪周围 1 块未翻石板！',
     skills: [
       {
         id: 'heavy_cleave',
@@ -101,7 +102,7 @@ export const SPECS: Record<SpecId, SpecDef> = {
         targetType: 'none',
         endsTurn: false,
         icon: 'fury',
-        description: '不消耗回合：消耗 5 点生命，3 轮内攻击 +（5 + 专精×2），并回复 2 点能量。',
+        description: '瞬发（不耗回合）：消耗 5 点生命，3 轮内攻击 +（5 + 专精×2），并回复 2 点魔力。',
       },
     ],
   },
@@ -112,12 +113,12 @@ export const SPECS: Record<SpecId, SpecDef> = {
     name: '冰系流派',
     subtitle: '低伤强控 · 冻结解封',
     accentColor: '#5bc0eb',
-    baseHp: 58,
-    baseAtk: 6,
+    baseHp: 70,
+    baseAtk: 7,
     baseDef: 1,
-    baseMaxMp: 8,
+    baseMaxMp: 9,
     passiveName: '霜冻解封',
-    passiveDesc: '被冰冻的怪物暂停倒计时，且暂时解除对周围石板的封锁，可绕过强怪先翻板！',
+    passiveDesc: '被冰冻的怪物暂停攻击，且解除对周围石板的封锁，可安全探路或先手集火！',
     skills: [
       {
         id: 'frostbolt',
@@ -126,7 +127,7 @@ export const SPECS: Record<SpecId, SpecDef> = {
         targetType: 'monster',
         endsTurn: true,
         icon: 'frost',
-        description: '选定 1 只怪物，造成（攻击 + 4 + 专精×2）伤害，并冰冻 2 回合（暂停倒计时并解封周围石板）。',
+        description: '选定 1 只怪物，造成（攻击 + 4 + 专精×2）伤害，并冰冻 2 回合（暂停攻击并解封周围石板）。',
       },
       {
         id: 'frost_nova',
@@ -135,7 +136,7 @@ export const SPECS: Record<SpecId, SpecDef> = {
         targetType: 'none',
         endsTurn: true,
         icon: 'nova',
-        description: '冻结全场所有已显露怪物 1 回合，并造成（5 + 专精×2）点范围冰伤。',
+        description: '冻结全场所有已显露怪物 1 回合，并造成（6 + 专精×2）点范围冰伤。',
       },
     ],
   },
@@ -146,12 +147,12 @@ export const SPECS: Record<SpecId, SpecDef> = {
     name: '火系流派',
     subtitle: '高伤爆发 · 轰炸清板',
     accentColor: '#f26a2e',
-    baseHp: 52,
-    baseAtk: 9,
+    baseHp: 64,
+    baseAtk: 10,
     baseDef: 1,
-    baseMaxMp: 8,
+    baseMaxMp: 9,
     passiveName: '余烬灼烧',
-    passiveDesc: '火系技能附加灼烧（每轮结束掉血）；击杀灼烧中的怪物立刻回复 1 点能量。',
+    passiveDesc: '火系技能附加灼烧（每轮结束掉血）；击杀灼烧中的怪物立刻回复 1 点魔力。',
     skills: [
       {
         id: 'fireball',
@@ -160,7 +161,7 @@ export const SPECS: Record<SpecId, SpecDef> = {
         targetType: 'any_tile',
         endsTurn: true,
         icon: 'flame',
-        description: '选定任意石板：对十字 5 格内怪物造成（攻击×1.5 + 4 + 专精×3）伤害并挂灼烧，同时直接炸开范围内未翻石板！',
+        description: '选定任意石板：对十字 5 格内怪物造成（攻击×1.5 + 4 + 专精×3）伤害并挂灼烧，同时炸开范围内石板！',
       },
       {
         id: 'flame_storm',
@@ -169,7 +170,7 @@ export const SPECS: Record<SpecId, SpecDef> = {
         targetType: 'none',
         endsTurn: true,
         icon: 'meteor',
-        description: '对全场所有已显露怪物造成（攻击×1.2 + 4 + 专精×2）伤害，并叠加 2 层灼烧。',
+        description: '对全场所有已显露怪物造成（攻击×1.25 + 4 + 专精×2）伤害，并叠加 2 层灼烧。',
       },
     ],
   },
@@ -180,12 +181,12 @@ export const SPECS: Record<SpecId, SpecDef> = {
     name: '医疗流派',
     subtitle: '护盾治疗 · 圣光惩戒',
     accentColor: '#e9c46a',
-    baseHp: 64,
-    baseAtk: 6,
+    baseHp: 76,
+    baseAtk: 7,
     baseDef: 2,
-    baseMaxMp: 7,
+    baseMaxMp: 8,
     passiveName: '圣光护佑',
-    passiveDesc: '每次释放医疗/护盾技能时，对随机 1 只已显露怪物降下（4 + 专精×2）点圣光惩戒。',
+    passiveDesc: '每次释放医疗/护盾技能时，对随机 1 只已显露怪物降下（5 + 专精×2）点圣光惩戒。',
     skills: [
       {
         id: 'holy_heal',
@@ -194,7 +195,7 @@ export const SPECS: Record<SpecId, SpecDef> = {
         targetType: 'none',
         endsTurn: false,
         icon: 'heal',
-        description: '不消耗回合：回复（16 + 专精×4）点生命，并获得（8 + 专精×2）点护盾。',
+        description: '瞬发（不耗回合）：回复（18 + 专精×4）点生命，并获得（10 + 专精×2）点护盾。',
       },
       {
         id: 'divine_aegis',
@@ -203,7 +204,7 @@ export const SPECS: Record<SpecId, SpecDef> = {
         targetType: 'none',
         endsTurn: true,
         icon: 'aegis',
-        description: '获得（16 + 专精×3）点护盾，对全场怪物造成（7 + 专精×2）圣光伤害，且本轮怪物伤害减半。',
+        description: '获得（18 + 专精×3）点护盾，对全场怪物造成（8 + 专精×2）圣光伤害，且本轮怪物伤害减半。',
       },
     ],
   },
@@ -214,12 +215,12 @@ export const SPECS: Record<SpecId, SpecDef> = {
     name: '毒系流派',
     subtitle: '翻板叠毒 · 虚弱控场',
     accentColor: '#72b053',
-    baseHp: 58,
-    baseAtk: 6,
+    baseHp: 68,
+    baseAtk: 7,
     baseDef: 1,
-    baseMaxMp: 7,
+    baseMaxMp: 8,
     passiveName: '蚀骨翻板',
-    passiveDesc: '每当你翻开一块新石板，全场所有中毒怪物立刻结算一次毒伤（边翻地边毒杀！）。',
+    passiveDesc: '每当你翻开一块新石板，全场所有中毒怪物立刻结算一次毒伤！',
     skills: [
       {
         id: 'venom_curse',
@@ -248,5 +249,14 @@ export function getRoleMeta(roleId: RoleId): RoleMeta {
 }
 
 export function getSpecDef(specId: SpecId): SpecDef {
-  return SPECS[specId];
+  const base = BASE_SPECS[specId];
+  const override = getActiveBalanceConfig().specStats?.[specId];
+  if (!override) return base;
+  return {
+    ...base,
+    baseHp: override.baseHp,
+    baseAtk: override.baseAtk,
+    baseDef: override.baseDef,
+    baseMaxMp: override.baseMaxMp,
+  };
 }

@@ -8,6 +8,8 @@ export type SpecId =
   | 'cleric_heal'
   | 'cleric_poison';
 
+export type DifficultyId = 'easy' | 'normal' | 'hard' | 'nightmare';
+
 export type GameMode = 'solo' | 'coop';
 
 export type TileContentType =
@@ -20,19 +22,33 @@ export type TileContentType =
   | 'spring'
   | 'monument';
 
+export type MonsterVisualId =
+  | 'skeleton_knight'
+  | 'crimson_scorpion'
+  | 'obsidian_gargoyle'
+  | 'rune_beetle'
+  | 'shadow_priest'
+  | 'bronze_automaton'
+  | 'boss_anu'
+  | 'boss_set'
+  | 'boss_horus'
+  | 'boss_osiris';
+
 export interface MonsterStatus {
-  frozen: number;   // Turns frozen: countdown paused & adjacent lock disabled
-  burn: number;     // Burn stacks: deals damage at round end
-  poison: number;   // Poison stacks: deals damage on every tile flip & round end
-  armorBreak: number; // Turns taking +35% damage
-  weakened: number;   // Turns dealing -35% damage
+  frozen: number;
+  burn: number;
+  poison: number;
+  armorBreak: number;
+  weakened: number;
 }
 
 export interface MonsterEntity {
   id: string;
   templateId: string;
   name: string;
-  icon: 'skeleton' | 'gargoyle' | 'scorpion' | 'sentinel' | 'boss_golem';
+  title: string;
+  icon: MonsterVisualId;
+  accentColor: string;
   isBoss: boolean;
   hp: number;
   maxHp: number;
@@ -44,6 +60,24 @@ export interface MonsterEntity {
   status: MonsterStatus;
 }
 
+export type ItemCategory = 'spell' | 'fruit';
+
+export interface ItemDef {
+  id: string;
+  name: string;
+  category: ItemCategory;
+  icon: string;
+  mpCost: number;
+  targetType: 'none' | 'monster' | 'any_tile';
+  description: string;
+  accentColor: string;
+}
+
+export interface InventoryItem {
+  uid: string;
+  itemId: string;
+}
+
 export interface Tile {
   row: number;
   col: number;
@@ -53,7 +87,8 @@ export interface Tile {
   monster?: MonsterEntity;
   epAmount?: number;
   healAmount?: number;
-  runeVariant: number; // Visual stone rune index 0..5
+  hasClue?: boolean; // Empty tile has monster-distance clue rune
+  runeVariant: number;
 }
 
 export type SkillTargetType = 'none' | 'monster' | 'any_tile';
@@ -84,6 +119,51 @@ export interface SpecDef {
   skills: [SkillDef, SkillDef];
 }
 
+export interface SpecStatOverride {
+  baseHp: number;
+  baseAtk: number;
+  baseDef: number;
+  baseMaxMp: number;
+}
+
+export interface BalanceConfig {
+  version: number;
+  difficulty: DifficultyId;
+  maxFloors: number;
+  soloBoardSize: number;
+  coopBoardSize: number;
+  bossMinDistance: number;
+  emptyClueChance: number; // 0..1
+  baseMonstersPerFloor: number;
+  monstersPerFloorStep: number;
+  chestsPerFloor: number;
+  extraKeysPerFloor: number;
+  startingKeys: number;
+  monsterAttackInterval: number; // Default 1 (attacks every turn!)
+  bossAttackInterval: number;    // Default 2
+  monsterHpMult: number;
+  monsterAtkMult: number;
+  bossHpMult: number;
+  bossAtkMult: number;
+  epRewardMult: number;
+  specStats: Record<SpecId, SpecStatOverride>;
+}
+
+export interface LiveCheatCommand {
+  id: number;
+  action:
+    | 'full_restore'
+    | 'add_keys'
+    | 'add_ep'
+    | 'add_atk'
+    | 'add_def'
+    | 'kill_all_monsters'
+    | 'reveal_all'
+    | 'jump_floor'
+    | 'grant_random_items';
+  value?: number;
+}
+
 export interface PlayerState {
   roleId: RoleId;
   specId: SpecId;
@@ -96,11 +176,10 @@ export interface PlayerState {
   maxMp: number;
   ep: number;
   mastery: number;
-  // Temporary buffs
-  guardTurns: number;       // 50% incoming damage reduction
-  furyBuffTurns: number;    // +5 ATK temporary buff
-  sanctuaryTurns: number;   // Monsters deal 50% less damage this round
-  // Upgrade purchase counts for scaling costs
+  inventory: InventoryItem[];
+  guardTurns: number;
+  furyBuffTurns: number;
+  sanctuaryTurns: number;
   upgrades: {
     atk: number;
     hp: number;
@@ -127,13 +206,18 @@ export interface FloatingEvent {
 export interface GameState {
   version: number;
   mode: GameMode;
+  difficulty: DifficultyId;
   mapId: string;
   seed: string;
   floor: number;
+  maxFloors: number;
   turn: number;
   rows: number;
   cols: number;
-  hasKey: boolean;
+  entranceRow: number;
+  entranceCol: number;
+  keys: number;
+  exitUnlocked: boolean;
   status: 'playing' | 'gameover' | 'victory';
   player: PlayerState;
   grid: Tile[][];
@@ -141,7 +225,7 @@ export interface GameState {
   nextLogId: number;
   monstersDefeated: number;
   tilesFlipped: number;
-  // Transient UI feedback events (not required in save, safe to clear)
+  chestsOpened: number;
   recentEvents: FloatingEvent[];
 }
 

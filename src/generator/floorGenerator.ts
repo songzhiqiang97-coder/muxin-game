@@ -1,6 +1,14 @@
-import type { GameMode, MonsterEntity, Tile } from '../core/types';
+import type { BalanceConfig, GameMode, MonsterEntity, Tile } from '../core/types';
 import type { MapMonsterTemplate, MapTheme } from '../maps/types';
 import { SeededRNG } from './prng';
+
+function pickBossTemplate(theme: MapTheme, floor: number, rng: SeededRNG): MapMonsterTemplate {
+  const matched = theme.bossPool.filter(
+    (b) => floor >= b.minFloor && (b.maxFloor === undefined || floor <= b.maxFloor)
+  );
+  if (matched.length > 0) return rng.pick(matched);
+  return theme.bossPool[theme.bossPool.length - 1];
+}
 
 function instantiateMonster(
   tpl: MapMonsterTemplate,
@@ -8,26 +16,39 @@ function instantiateMonster(
   mode: GameMode,
   isBoss: boolean,
   idx: number,
+  config: BalanceConfig,
   dropsKey = false
 ): MonsterEntity {
-  const modeMult = mode === 'coop' ? 1.85 : 1;
-  const hp = Math.round((tpl.baseHp + (floor - 1) * tpl.hpPerFloor) * modeMult);
-  const atk = Math.max(
-    2,
-    Math.round((tpl.baseAtk + (floor - 1) * tpl.atkPerFloor) * (mode === 'coop' ? 1.25 : 1))
+  const modeHpMult = mode === 'coop' ? 1.8 : 1;
+  const modeAtkMult = mode === 'coop' ? 1.25 : 1;
+  const hpMult = (isBoss ? config.bossHpMult : config.monsterHpMult) * modeHpMult;
+  const atkMult = (isBoss ? config.bossAtkMult : config.monsterAtkMult) * modeAtkMult;
+
+  const hp = Math.max(4, Math.round((tpl.baseHp + (floor - 1) * tpl.hpPerFloor) * hpMult));
+  const atk = Math.max(1, Math.round((tpl.baseAtk + (floor - 1) * tpl.atkPerFloor) * atkMult));
+  const interval = Math.max(
+    1,
+    Math.round(isBoss ? config.bossAttackInterval : config.monsterAttackInterval)
   );
+  const epReward = Math.max(
+    5,
+    Math.round((tpl.epReward + (floor - 1) * 3) * config.epRewardMult)
+  );
+
   return {
     id: `m_${floor}_${idx}`,
     templateId: tpl.templateId,
-    name: isBoss ? `【首领】${tpl.name}` : tpl.name,
+    name: tpl.name,
+    title: tpl.title,
     icon: tpl.icon,
+    accentColor: tpl.accentColor,
     isBoss,
     hp,
     maxHp: hp,
     atk,
-    countdown: tpl.countdown,
-    maxCountdown: tpl.countdown,
-    epReward: Math.round(tpl.epReward + (floor - 1) * 2.5),
+    countdown: interval,
+    maxCountdown: interval,
+    epReward,
     dropsKey,
     status: {
       frozen: 0,
@@ -40,27 +61,25 @@ function instantiateMonster(
 }
 
 /**
- * Generates a guaranteed-solvable tile-flipping floor deterministically from (seed, floor).
- * Guarantees:
- * - Exactly 1 revealed Entrance tile (safe starting anchor)
- * - Exactly 1 Exit Portal tile
- * - Exactly 1 Key (either directly under a tile, or dropped by the Boss on every 10th floor)
- * - Balanced monsters, chests, springs, monuments scaled to board size and mode
+ * Generates a guaranteed-solvable 7x7 (solo) / 9x9 (coop) tile-flipping floor:
+ * - Entrance placed with 4 orthogonal neighbors available (progressive exploration starts from those 4!)
+ * - Every floor spawns 1 themed Boss at Euclidean radius >= bossMinDistance (default 3) from Entrance, dropping 1 Key
+ * - Exit Door spawned on the floor
+ * - Locked Chests (each requires 1 Key to open, gives 1 Spell or Fruit item)
+ * - Extra floor keys, healing springs, exploration monuments, and regular monsters (default countdown = 1)
+ * - Empty floor tiles roll `hasClue` with `emptyClueChance` to reveal distance to nearest hidden monster
  */
 export function generateFloorGrid(
   theme: MapTheme,
   mode: GameMode,
   floor: number,
-  seed: string
-): { rows: number; cols: number; grid: Tile[][] } {
+  seed: string,
+  config: BalanceConfig
+): { rows: number; cols: number; entranceRow: number; entranceCol: number; grid: Tile[][] } {
   const rng = new SeededRNG(`${seed}::${theme.id}::${mode}::F${floor}`);
-  const { rows, cols } = theme.getBoardSize(mode, floor);
-  const total = rows * cols;
-  const isBossFloor = floor % 10 === 0;
+  const { rows, cols } = theme.getBoardSize(mode, config);
 
   const grid: Tile[][] = [];
-  const allCoords: Array<{ row: number; col: number }> = [];
-
   for (let r = 0; r < rows; r++) {
     const rowArr: Tile[] = [];
     for (let c = 0; c < cols; c++) {
@@ -72,88 +91,143 @@ export function generateFloorGrid(
         content: 'empty',
         runeVariant: rng.int(0, 5),
       });
-      allCoords.push({ row: r, col: c });
     }
     grid.push(rowArr);
   }
 
-  rng.shuffle(allCoords);
-  let cursor = 0;
-  const nextCoord = () => allCoords[cursor++];
+  // 1. Entrance placed in interior region so all 4 adjacent tiles exist for clean exploration start
+  const minInnerR = rows >= 5 ? 1 : 0;
+  const maxInnerR = rows >= 5 ? rows - 2 : rows - 1;
+  const minInnerC = cols >= 5 ? 1 : 0;
+  const maxInnerC = cols >= 5 ? cols - 2 : cols - 1;
+  const entranceRow = rng.int(minInnerR, maxInnerR);
+  const entranceCol = rng.int(minInnerC, maxInnerC);
 
-  // 1. Safe revealed Entrance tile
-  const entrancePos = nextCoord();
-  const entranceTile = grid[entrancePos.row][entrancePos.col];
+  const entranceTile = grid[entranceRow][entranceCol];
   entranceTile.content = 'entrance';
   entranceTile.revealed = true;
   entranceTile.collected = true;
 
-  // 2. Exit Portal (hidden under a stone slab)
-  const exitPos = nextCoord();
-  grid[exitPos.row][exitPos.col].content = 'exit';
+  const used = new Set<string>([`${entranceRow},${entranceCol}`]);
+  const distToEntrance = (r: number, c: number) => Math.hypot(r - entranceRow, c - entranceCol);
 
-  // 3. Key OR Boss guarding the Key
+  const allFreeCoords = (minDist = 0): Array<{ row: number; col: number }> => {
+    const list: Array<{ row: number; col: number }> = [];
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        if (!used.has(`${r},${c}`) && distToEntrance(r, c) >= minDist) {
+          list.push({ row: r, col: c });
+        }
+      }
+    }
+    return rng.shuffle(list);
+  };
+
+  const claim = (pos: { row: number; col: number }) => {
+    used.add(`${pos.row},${pos.col}`);
+    return grid[pos.row][pos.col];
+  };
+
+  // 2. Boss MUST spawn at radius >= config.bossMinDistance (default 3) from Entrance & drops 1 Key!
+  const bossRadius = Math.max(2, config.bossMinDistance);
+  let bossCandidates = allFreeCoords(bossRadius);
+  if (bossCandidates.length === 0) {
+    // Fallback to farthest tiles if board was tuned tiny
+    bossCandidates = allFreeCoords(0).sort(
+      (a, b) => distToEntrance(b.row, b.col) - distToEntrance(a.row, a.col)
+    );
+  }
+  const bossTile = claim(bossCandidates[0]);
+  const bossTpl = pickBossTemplate(theme, floor, rng);
+  bossTile.content = 'monster';
+  bossTile.monster = instantiateMonster(bossTpl, floor, mode, true, 0, config, true);
+
+  // 3. Exit Portal (prefer distance >= 2 from entrance)
+  const exitCandidates = allFreeCoords(2);
+  const exitTile = claim(exitCandidates[0] ?? allFreeCoords(0)[0]);
+  exitTile.content = 'exit';
+
+  // 4. Extra floor keys (so players can afford to open locked chests + door)
+  const extraKeys = Math.max(0, Math.round(config.extraKeysPerFloor));
+  const pool = allFreeCoords(1.4); // Keep immediate 4 entrance tiles varied
+  const fallbackPool = allFreeCoords(0);
+  const nextFree = () => {
+    while (pool.length > 0) {
+      const p = pool.pop()!;
+      if (!used.has(`${p.row},${p.col}`)) return p;
+    }
+    while (fallbackPool.length > 0) {
+      const p = fallbackPool.pop()!;
+      if (!used.has(`${p.row},${p.col}`)) return p;
+    }
+    return null;
+  };
+
+  for (let i = 0; i < extraKeys; i++) {
+    const pos = nextFree();
+    if (!pos) break;
+    const t = claim(pos);
+    t.content = 'key';
+  }
+
+  // 5. Locked Chests (each requires 1 Key to open -> grants 1 Spell or Fruit Item)
+  const chestCount = Math.max(1, Math.round(config.chestsPerFloor));
+  for (let i = 0; i < chestCount; i++) {
+    const pos = nextFree();
+    if (!pos) break;
+    const t = claim(pos);
+    t.content = 'chest';
+  }
+
+  // 6. Regular Monsters (scaled by config & floor)
   const eligibleMonsters = theme.monsters.filter((m) => m.minFloor <= floor);
   const monsterPool = eligibleMonsters.length > 0 ? eligibleMonsters : theme.monsters;
+  const rawMonsterCount = Math.round(
+    config.baseMonstersPerFloor + (floor - 1) * config.monstersPerFloorStep
+  );
+  const modeExtra = mode === 'coop' ? 5 : 0;
+  const monsterCount = Math.max(2, Math.min(Math.floor(rows * cols * 0.32), rawMonsterCount + modeExtra));
 
-  let monsterIdx = 0;
-  if (isBossFloor) {
-    const bossPos = nextCoord();
-    const bossTile = grid[bossPos.row][bossPos.col];
-    bossTile.content = 'monster';
-    bossTile.monster = instantiateMonster(theme.bossTemplate, floor, mode, true, monsterIdx++, true);
-  } else {
-    const keyPos = nextCoord();
-    grid[keyPos.row][keyPos.col].content = 'key';
-  }
-
-  // 4. Regular Monsters (~22%-28% of board, clamped for playability)
-  const baseMonsterCount =
-    mode === 'coop'
-      ? Math.min(Math.floor(total * 0.28), 9 + Math.floor(floor / 6))
-      : Math.min(Math.floor(total * 0.26), 4 + Math.floor(floor / 5));
-  const monsterCount = Math.max(3, isBossFloor ? baseMonsterCount - 1 : baseMonsterCount);
-
-  for (let i = 0; i < monsterCount && cursor < total; i++) {
-    const pos = nextCoord();
+  for (let i = 0; i < monsterCount; i++) {
+    const pos = nextFree();
+    if (!pos) break;
     const tpl = rng.pick(monsterPool);
-    const tile = grid[pos.row][pos.col];
-    tile.content = 'monster';
-    tile.monster = instantiateMonster(tpl, floor, mode, false, monsterIdx++);
+    const t = claim(pos);
+    t.content = 'monster';
+    t.monster = instantiateMonster(tpl, floor, mode, false, i + 1, config, false);
   }
 
-  // 5. Healing Springs (more generous in Solo so every spec has comfortable sustain)
-  const springCount = mode === 'solo' ? (floor % 2 === 0 ? 2 : 1) : 2;
-  for (let i = 0; i < springCount && cursor < total; i++) {
-    const pos = nextCoord();
-    const tile = grid[pos.row][pos.col];
-    tile.content = 'spring';
-    tile.healAmount = 16 + Math.floor(floor * 2.2);
+  // 7. Healing Springs (2 per 7x7 floor so sustained combat feels tactical)
+  const springCount = mode === 'coop' ? 3 : 2;
+  for (let i = 0; i < springCount; i++) {
+    const pos = nextFree();
+    if (!pos) break;
+    const t = claim(pos);
+    t.content = 'spring';
+    t.healAmount = 18 + Math.round(floor * 2.5);
   }
 
-  // 6. Treasure Chests
-  const chestCount = rng.int(1, 2);
-  for (let i = 0; i < chestCount && cursor < total; i++) {
-    const pos = nextCoord();
-    const tile = grid[pos.row][pos.col];
-    tile.content = 'chest';
-    tile.epAmount = 18 + floor * 3;
+  // 8. Ancient Exploration Monuments (EP boosts)
+  const monumentCount = rng.int(3, 4);
+  for (let i = 0; i < monumentCount; i++) {
+    const pos = nextFree();
+    if (!pos) break;
+    const t = claim(pos);
+    t.content = 'monument';
+    t.epAmount = Math.round((12 + floor * 2.5) * config.epRewardMult);
   }
 
-  // 7. Ancient Exploration Monuments
-  const monumentCount = rng.int(2, 3);
-  for (let i = 0; i < monumentCount && cursor < total; i++) {
-    const pos = nextCoord();
-    const tile = grid[pos.row][pos.col];
-    tile.content = 'monument';
-    tile.epAmount = 10 + floor * 2;
+  // 9. Remaining empty tiles: assign monster-distance clue rune with `emptyClueChance`
+  const clueChance = Math.max(0, Math.min(1, config.emptyClueChance));
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      const t = grid[r][c];
+      if (t.content === 'empty') {
+        t.hasClue = rng.next() < clueChance;
+        t.epAmount = rng.next() < 0.35 ? Math.round((3 + Math.floor(floor / 2)) * config.epRewardMult) : 0;
+      }
+    }
   }
 
-  // Remaining tiles stay 'empty' with small EP bonus on flip
-  for (let i = cursor; i < total; i++) {
-    const pos = allCoords[i];
-    grid[pos.row][pos.col].epAmount = rng.next() < 0.45 ? 3 + Math.floor(floor / 3) : 0;
-  }
-
-  return { rows, cols, grid };
+  return { rows, cols, entranceRow, entranceCol, grid };
 }

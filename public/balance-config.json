@@ -1,0 +1,29 @@
+{
+  "version": 2,
+  "difficulty": "normal",
+  "maxFloors": 10,
+  "soloBoardSize": 7,
+  "coopBoardSize": 9,
+  "bossMinDistance": 3,
+  "emptyClueChance": 0.5,
+  "baseMonstersPerFloor": 7,
+  "monstersPerFloorStep": 0.55,
+  "chestsPerFloor": 2,
+  "extraKeysPerFloor": 1,
+  "startingKeys": 0,
+  "monsterAttackInterval": 1,
+  "bossAttackInterval": 2,
+  "monsterHpMult": 1.0,
+  "monsterAtkMult": 1.0,
+  "bossHpMult": 1.0,
+  "bossAtkMult": 1.0,
+  "epRewardMult": 1.0,
+  "specStats": {
+    "warrior_shield": { "baseHp": 90, "baseAtk": 7, "baseDef": 3, "baseMaxMp": 7 },
+    "warrior_fury": { "baseHp": 62, "baseAtk": 11, "baseDef": 1, "baseMaxMp": 7 },
+    "mage_ice": { "baseHp": 70, "baseAtk": 7, "baseDef": 1, "baseMaxMp": 9 },
+    "mage_fire": { "baseHp": 64, "baseAtk": 10, "baseDef": 1, "baseMaxMp": 9 },
+    "cleric_heal": { "baseHp": 76, "baseAtk": 7, "baseDef": 2, "baseMaxMp": 8 },
+    "cleric_poison": { "baseHp": 68, "baseAtk": 7, "baseDef": 1, "baseMaxMp": 8 }
+  }
+}
