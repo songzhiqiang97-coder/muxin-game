@@ -9,6 +9,7 @@ import {
 import {
   ACTIVE_HOTKEYS,
   applyLiveCheat,
+  canTargetTileForSkill,
   castActiveSkill,
   clickTile,
   createNewRun,
@@ -18,6 +19,7 @@ import {
   getEffectiveAtk,
   getEffectiveDef,
   getLockedTileKeys,
+  getMeleeReachableMonsterKeys,
   getReachableTileKeys,
   hasBlockingModal,
   MAX_ACTIVE_SKILLS,
@@ -450,7 +452,8 @@ export class TempleApp {
     state: GameState,
     tile: Tile,
     lockedSet: Set<string>,
-    reachableSet: Set<string>
+    reachableSet: Set<string>,
+    meleeSet: Set<string>
   ): string {
     const key = tileKey(tile.row, tile.col);
     const isLocked = !tile.revealed && lockedSet.has(key);
@@ -460,28 +463,31 @@ export class TempleApp {
       .map((f) => `<div class="float-pop" style="color:${f.color}">${f.text}</div>`)
       .join('');
 
-    let armedTarget: 'none' | 'monster' | 'any_tile' | null = null;
-    if (this.armedSlotIndex !== null) {
-      const eq = state.player.activeSkills[this.armedSlotIndex];
-      if (eq) armedTarget = getSkillTemplate(eq.skillId).targetType;
-    }
-
     const isValidTarget =
-      armedTarget !== null &&
-      (armedTarget === 'any_tile' ||
-        (armedTarget === 'monster' &&
-          tile.revealed &&
-          tile.content === 'monster' &&
-          tile.monster &&
-          tile.monster.hp > 0));
+      this.armedSlotIndex !== null &&
+      canTargetTileForSkill(state, this.armedSlotIndex, tile.row, tile.col);
+
+    if (tile.content === 'pit') {
+      return `
+        <button class="tile revealed pit-tile ${isValidTarget ? 'target-valid' : ''}"
+          data-row="${tile.row}" data-col="${tile.col}"
+          title="深坑障碍格：无法通行，必须绕路探索（远程法术可越过深坑施放）">
+          <div class="tile-icon">${ITEM_ICONS.pit}</div>
+          <div class="tile-caption" style="color:#8b7b6b">深坑</div>
+          ${floatsHtml}
+        </button>
+      `;
+    }
 
     if (!tile.revealed) {
       const stateClass = isLocked ? 'locked' : isReachable ? 'reachable' : 'distant';
-      const title = isLocked
-        ? '被相邻未冻结的怪物封锁，请先清除或冰冻怪物！'
-        : isReachable
-          ? '点击翻开石板（耗1回合，+1魔力）'
-          : '距离过远，请先翻开相邻石板逐步探索过去';
+      const title = isValidTarget
+        ? '可盲打偷袭此未翻石板！若下方藏怪将直接受伤且本回合不反击'
+        : isLocked
+          ? '被相邻未冻结的怪物封锁，请先清除或冰冻怪物！'
+          : isReachable
+            ? '点击翻开石板（耗1回合，+1魔力；翻出怪当回合立刻攻击）'
+            : '距离过远，请先翻开相邻石板逐步探索过去';
       return `
         <button class="tile covered ${stateClass} ${isValidTarget ? 'target-valid' : ''}"
           data-row="${tile.row}" data-col="${tile.col}" title="${title}">
@@ -494,6 +500,7 @@ export class TempleApp {
 
     if (tile.content === 'monster' && tile.monster && tile.monster.hp > 0) {
       const m = tile.monster;
+      const inMelee = meleeSet.has(key);
       const hpPct = Math.max(0, Math.min(100, (m.hp / m.maxHp) * 100));
       const cdClass = m.status.frozen > 0 ? 'frozen' : m.countdown <= 1 ? 'danger' : '';
       const statuses: string[] = [];
@@ -502,12 +509,13 @@ export class TempleApp {
       if (m.status.poison > 0) statuses.push(`☠️${m.status.poison}`);
       if (m.status.armorBreak > 0) statuses.push(`破甲`);
       if (m.status.weakened > 0) statuses.push(`虚弱`);
+      if (!inMelee) statuses.push(`远方`);
 
       return `
-        <button class="tile revealed interactive monster-tile ${m.isBoss ? 'boss-tile' : ''} ${isValidTarget ? 'target-valid' : ''}"
+        <button class="tile revealed interactive monster-tile ${m.isBoss ? 'boss-tile' : ''} ${inMelee ? '' : 'distant-monster'} ${isValidTarget ? 'target-valid' : ''}"
           style="--m-accent:${m.accentColor}"
           data-row="${tile.row}" data-col="${tile.col}"
-          title="${m.isBoss ? '【本层 Boss · 击败解封石门并掉钥匙】' : ''}${m.name}（${m.title}）| 血 ${m.hp}/${m.maxHp} | 攻 ${m.atk} | 防 ${m.def} | ${m.status.frozen > 0 ? '已冻结' : m.countdown === 1 ? '下回合立刻攻击！' : `剩余 ${m.countdown} 回合攻击`}">
+          title="${m.isBoss ? '【本层 Boss · 击败解封石门并掉钥匙】' : ''}${m.name}（${m.title}）| 血 ${m.hp}/${m.maxHp} | 攻 ${m.atk} | 防 ${m.def} | ${inMelee ? '已连通近战范围' : '未连通远方怪物（需翻板靠近或用远程技能攻击）'} | ${m.status.frozen > 0 ? '已冻结' : m.countdown === 1 ? '下回合立刻攻击！' : `剩余 ${m.countdown} 回合攻击`}">
           ${m.isBoss ? `<span class="boss-crown-tag">👑 BOSS</span>` : ''}
           <span class="m-atk-badge">⚔${m.atk}${m.def > 0 ? ` 🛡${m.def}` : ''}</span>
           <span class="m-cd-badge ${cdClass}">${m.status.frozen > 0 ? '❄' : m.countdown}</span>
@@ -878,6 +886,7 @@ export class TempleApp {
     const roleMeta = getRoleMeta(state.player.roleId);
     const lockedSet = getLockedTileKeys(state);
     const reachableSet = getReachableTileKeys(state);
+    const meleeSet = getMeleeReachableMonsterKeys(state);
     const effAtk = getEffectiveAtk(state);
     const effDef = getEffectiveDef(state);
     const hpPct = Math.max(0, Math.min(100, (state.player.hp / state.player.maxHp) * 100));
@@ -922,7 +931,7 @@ export class TempleApp {
                 ${armed ? '🎯 ' : ''}${tpl.icon} ${tpl.name}
                 <span class="rarity-mini" style="color:${rm.color};margin-left:3px">[${rm.shortName}]</span>
               </span>
-              <span class="skill-cost">${tpl.cost}⚡${tpl.endsTurn ? '' : '·瞬'}</span>
+              <span class="skill-cost">${tpl.targetType !== 'none' ? (tpl.active?.isRanged ? '远程·' : '近战·') : ''}${tpl.cost}⚡</span>
             </div>
             <div class="skill-desc">${tpl.description(eq.rarity)}</div>
           </button>
@@ -951,18 +960,19 @@ export class TempleApp {
     }).join('');
 
     const tilesHtml = state.grid
-      .map((row) => row.map((tile) => this.renderTile(state, tile, lockedSet, reachableSet)).join(''))
+      .map((row) => row.map((tile) => this.renderTile(state, tile, lockedSet, reachableSet, meleeSet)).join(''))
       .join('');
 
     // Fixed-height status/notice bar placed BELOW the dungeon board so the board NEVER jumps!
-    let bottomStatusHtml = `<div class="board-status-idle">按 <strong>Q/W/E/R</strong> 施放技能 · <strong>B</strong> 打开技能背包与三合一合成 · 击败本层 Boss 解封下层石门</div>`;
+    let bottomStatusHtml = `<div class="board-status-idle">按 <strong>Q/W/E/R</strong> 施放技能（均耗1回合 · 可盲打未翻板偷袭免反击） · <strong>B</strong> 技能背包 · 清光全层怪物自动翻开剩余地板</div>`;
     if (this.armedSlotIndex !== null) {
       const eq = state.player.activeSkills[this.armedSlotIndex];
       if (eq) {
         const tpl = getSkillTemplate(eq.skillId);
+        const rangeHint = tpl.active?.isRanged ? '全图远程（无视距离与深坑）' : '近战范围（已连通怪或相邻未翻板）';
         bottomStatusHtml = `
           <div class="target-banner-bottom">
-            <span>🎯 [${ACTIVE_HOTKEYS[this.armedSlotIndex]}] 正在释放【${tpl.name}】：请点击高亮目标${tpl.targetType === 'monster' ? '怪物' : '石板'}（Esc 取消）</span>
+            <span>🎯 [${ACTIVE_HOTKEYS[this.armedSlotIndex]}] 【${tpl.name}】${rangeHint}：点击青框目标释放（盲打中怪本回合不反击！Esc 取消）</span>
             <button id="cancelArmedBtn" class="btn-ghost">取消</button>
           </div>
         `;

@@ -30,6 +30,8 @@ namespace RelicTrialTuner
         public double emptyClueChance { get; set; }
         public int baseMonstersPerFloor { get; set; }
         public double monstersPerFloorStep { get; set; }
+        public double preRevealedPerFloor { get; set; }
+        public int pitsPerFloor { get; set; }
         public int chestsPerFloor { get; set; }
         public int monsterAttackInterval { get; set; }
         public int bossAttackInterval { get; set; }
@@ -83,6 +85,8 @@ namespace RelicTrialTuner
         private NumericUpDown _numCluePct;
         private NumericUpDown _numBaseMonsters;
         private NumericUpDown _numMonsterStep;
+        private NumericUpDown _numPreRevealed;
+        private NumericUpDown _numPits;
         private NumericUpDown _numChests;
 
         private NumericUpDown _numMonsterInterval;
@@ -148,25 +152,27 @@ namespace RelicTrialTuner
                 emptyClueChance = 0.50,
                 baseMonstersPerFloor = 10,
                 monstersPerFloorStep = 0.55,
+                preRevealedPerFloor = 1.0,
+                pitsPerFloor = 4,
                 chestsPerFloor = 2,
                 monsterAttackInterval = 1,
                 bossAttackInterval = 2,
-                monsterHpMult = 0.96,
-                monsterAtkMult = 0.92,
-                monsterDefMult = 1.0,
-                bossHpMult = 0.95,
-                bossAtkMult = 0.92,
-                bossDefMult = 1.0,
+                monsterHpMult = 0.88,
+                monsterAtkMult = 0.86,
+                monsterDefMult = 0.95,
+                bossHpMult = 0.86,
+                bossAtkMult = 0.86,
+                bossDefMult = 0.95,
                 epRewardMult = 1.0,
-                baseXpToLevel = 36,
-                xpStepPerLevel = 22,
+                baseXpToLevel = 35,
+                xpStepPerLevel = 21,
                 rarityLevelBonus = 0.72,
                 rarityFloorBonus = 1.25,
                 roleStats = new Dictionary<string, RoleStatOverride>
                 {
-                    { "warrior", new RoleStatOverride { baseHp = 58, baseAtk = 6, baseDef = 1, baseMaxMp = 6 } },
-                    { "mage",    new RoleStatOverride { baseHp = 52, baseAtk = 6, baseDef = 1, baseMaxMp = 8 } },
-                    { "cleric",  new RoleStatOverride { baseHp = 45, baseAtk = 4, baseDef = 0, baseMaxMp = 7 } },
+                    { "warrior", new RoleStatOverride { baseHp = 66, baseAtk = 6, baseDef = 2, baseMaxMp = 7 } },
+                    { "mage",    new RoleStatOverride { baseHp = 56, baseAtk = 6, baseDef = 1, baseMaxMp = 8 } },
+                    { "cleric",  new RoleStatOverride { baseHp = 58, baseAtk = 5, baseDef = 1, baseMaxMp = 8 } },
                 }
             };
 
@@ -176,12 +182,13 @@ namespace RelicTrialTuner
                 cfg.emptyClueChance = 0.65;
                 cfg.baseMonstersPerFloor = 8;
                 cfg.monstersPerFloorStep = 0.45;
-                cfg.monsterHpMult = 0.80;
-                cfg.monsterAtkMult = 0.78;
-                cfg.monsterDefMult = 0.75;
-                cfg.bossHpMult = 0.80;
-                cfg.bossAtkMult = 0.78;
-                cfg.bossDefMult = 0.75;
+                cfg.pitsPerFloor = 3;
+                cfg.monsterHpMult = 0.72;
+                cfg.monsterAtkMult = 0.72;
+                cfg.monsterDefMult = 0.70;
+                cfg.bossHpMult = 0.72;
+                cfg.bossAtkMult = 0.72;
+                cfg.bossDefMult = 0.70;
                 cfg.epRewardMult = 1.20;
                 cfg.baseXpToLevel = 28;
             }
@@ -191,12 +198,13 @@ namespace RelicTrialTuner
                 cfg.emptyClueChance = 0.45;
                 cfg.baseMonstersPerFloor = 11;
                 cfg.monstersPerFloorStep = 0.65;
-                cfg.monsterHpMult = 1.20;
-                cfg.monsterAtkMult = 1.18;
-                cfg.monsterDefMult = 1.20;
-                cfg.bossHpMult = 1.25;
-                cfg.bossAtkMult = 1.20;
-                cfg.bossDefMult = 1.20;
+                cfg.pitsPerFloor = 5;
+                cfg.monsterHpMult = 1.08;
+                cfg.monsterAtkMult = 1.08;
+                cfg.monsterDefMult = 1.15;
+                cfg.bossHpMult = 1.12;
+                cfg.bossAtkMult = 1.10;
+                cfg.bossDefMult = 1.15;
             }
             else if (difficulty == "nightmare")
             {
@@ -204,12 +212,13 @@ namespace RelicTrialTuner
                 cfg.emptyClueChance = 0.35;
                 cfg.baseMonstersPerFloor = 12;
                 cfg.monstersPerFloorStep = 0.75;
-                cfg.monsterHpMult = 1.40;
-                cfg.monsterAtkMult = 1.35;
-                cfg.monsterDefMult = 1.40;
-                cfg.bossHpMult = 1.45;
-                cfg.bossAtkMult = 1.38;
-                cfg.bossDefMult = 1.40;
+                cfg.pitsPerFloor = 6;
+                cfg.monsterHpMult = 1.26;
+                cfg.monsterAtkMult = 1.24;
+                cfg.monsterDefMult = 1.30;
+                cfg.bossHpMult = 1.30;
+                cfg.bossAtkMult = 1.26;
+                cfg.bossDefMult = 1.30;
                 cfg.epRewardMult = 0.95;
             }
 
@@ -345,7 +354,9 @@ namespace RelicTrialTuner
             _numCluePct = AddRow(grid, "空白地板一次性怪距提示概率 (%)", 0, 100, 0, 5);
             _numBaseMonsters = AddRow(grid, "第 1 层基础普通小怪数量（默认 10）", 1, 25, 0, 1);
             _numMonsterStep = AddRow(grid, "每深入 1 层增加的小怪数量", 0, 3, 2, 0.1m);
-            _numChests = AddRow(grid, "每层宝箱数量（钥匙自动严格匹配：Boss 1 把 + 地图 N-1 把）", 1, 8, 0, 1);
+            _numPreRevealed = AddRow(grid, "每层预翻开怪物系数（默认 1 = 第N层翻开N只）", 0, 2, 2, 0.25m);
+            _numPits = AddRow(grid, "每层深坑障碍格数量（100% 保证全图连通可绕路）", 0, 10, 0, 1);
+            _numChests = AddRow(grid, "每层宝箱数量（钥匙自动严格匹配）", 1, 8, 0, 1);
 
             page.Controls.Add(grid);
             page.Controls.Add(presetRow);
@@ -582,6 +593,8 @@ namespace RelicTrialTuner
             _numCluePct.Value = ClampNum(_numCluePct, (decimal)Math.Round(cfg.emptyClueChance * 100.0));
             _numBaseMonsters.Value = ClampNum(_numBaseMonsters, cfg.baseMonstersPerFloor);
             _numMonsterStep.Value = ClampNum(_numMonsterStep, (decimal)cfg.monstersPerFloorStep);
+            _numPreRevealed.Value = ClampNum(_numPreRevealed, (decimal)(cfg.preRevealedPerFloor > 0 ? cfg.preRevealedPerFloor : 1.0));
+            _numPits.Value = ClampNum(_numPits, cfg.pitsPerFloor);
             _numChests.Value = ClampNum(_numChests, cfg.chestsPerFloor);
 
             _numMonsterInterval.Value = ClampNum(_numMonsterInterval, cfg.monsterAttackInterval);
@@ -636,6 +649,8 @@ namespace RelicTrialTuner
                 emptyClueChance = Math.Round((double)_numCluePct.Value / 100.0, 2),
                 baseMonstersPerFloor = (int)_numBaseMonsters.Value,
                 monstersPerFloorStep = Math.Round((double)_numMonsterStep.Value, 2),
+                preRevealedPerFloor = Math.Round((double)_numPreRevealed.Value, 2),
+                pitsPerFloor = (int)_numPits.Value,
                 chestsPerFloor = (int)_numChests.Value,
                 monsterAttackInterval = (int)_numMonsterInterval.Value,
                 bossAttackInterval = (int)_numBossInterval.Value,

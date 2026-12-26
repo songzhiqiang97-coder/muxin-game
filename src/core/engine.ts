@@ -138,8 +138,14 @@ export function getEffectiveDef(state: GameState): number {
   return def;
 }
 
+/**
+ * Only alive, non-frozen monsters ALREADY ENGAGED in melee reach lock their adjacent unflipped tiles!
+ * Distant unconnected pre-revealed monsters do NOT lock their surrounding tiles,
+ * so melee players can rush over by flipping tiles right up to them and engage them!
+ */
 export function getLockedTileKeys(state: GameState): Set<string> {
   const locked = new Set<string>();
+  const meleeSet = getMeleeReachableMonsterKeys(state);
   for (let r = 0; r < state.rows; r++) {
     for (let c = 0; c < state.cols; c++) {
       const tile = state.grid[r][c];
@@ -148,7 +154,8 @@ export function getLockedTileKeys(state: GameState): Set<string> {
         tile.content === 'monster' &&
         tile.monster &&
         tile.monster.hp > 0 &&
-        tile.monster.status.frozen <= 0
+        tile.monster.status.frozen <= 0 &&
+        meleeSet.has(tileKey(r, c))
       ) {
         for (const [dr, dc] of DIRS) {
           const nr = r + dr;
@@ -165,24 +172,100 @@ export function getLockedTileKeys(state: GameState): Set<string> {
   return locked;
 }
 
-export function getReachableTileKeys(state: GameState): Set<string> {
-  const reachable = new Set<string>();
-  for (let r = 0; r < state.rows; r++) {
-    for (let c = 0; c < state.cols; c++) {
-      if (state.grid[r][c].revealed) {
-        for (const [dr, dc] of DIRS) {
-          const nr = r + dr;
-          const nc = c + dc;
-          if (nr >= 0 && nr < state.rows && nc >= 0 && nc < state.cols) {
-            if (!state.grid[nr][nc].revealed) {
-              reachable.add(tileKey(nr, nc));
-            }
-          }
-        }
+/**
+ * BFS from Entrance across revealed walkable tiles:
+ * - `walkable`: revealed tiles without an alive monster (you can move through them)
+ * - `meleeMonsters`: revealed alive monsters directly adjacent to `walkable` (melee-attackable!)
+ * - `adjacentCovered`: unflipped stone slabs adjacent to `walkable` (explorable / melee blind-castable!)
+ */
+export function computeConnectedReach(state: GameState): {
+  walkable: Set<string>;
+  meleeMonsters: Set<string>;
+  adjacentCovered: Set<string>;
+} {
+  const walkable = new Set<string>();
+  const meleeMonsters = new Set<string>();
+  const adjacentCovered = new Set<string>();
+
+  const startKey = tileKey(state.entranceRow, state.entranceCol);
+  const queue: Array<{ r: number; c: number }> = [{ r: state.entranceRow, c: state.entranceCol }];
+  walkable.add(startKey);
+
+  while (queue.length > 0) {
+    const { r, c } = queue.shift()!;
+    for (const [dr, dc] of DIRS) {
+      const nr = r + dr;
+      const nc = c + dc;
+      if (nr < 0 || nr >= state.rows || nc < 0 || nc >= state.cols) continue;
+      const nk = tileKey(nr, nc);
+      const nt = state.grid[nr][nc];
+      if (nt.content === 'pit') {
+        // Impassable chasm obstacle: cannot walk through or explore across pits!
+        continue;
+      }
+      if (!nt.revealed) {
+        adjacentCovered.add(nk);
+      } else if (nt.content === 'monster' && nt.monster && nt.monster.hp > 0) {
+        meleeMonsters.add(nk);
+      } else if (!walkable.has(nk)) {
+        walkable.add(nk);
+        queue.push({ r: nr, c: nc });
       }
     }
   }
-  return reachable;
+
+  return { walkable, meleeMonsters, adjacentCovered };
+}
+
+export function getReachableTileKeys(state: GameState): Set<string> {
+  return computeConnectedReach(state).adjacentCovered;
+}
+
+export function getMeleeReachableMonsterKeys(state: GameState): Set<string> {
+  return computeConnectedReach(state).meleeMonsters;
+}
+
+/**
+ * Single source of truth for whether a skill in `slotIndex` can target tile (row, col).
+ * - Ranged skills (`isRanged: true`) ignore distance and can hit ANY revealed monster OR ANY covered tile!
+ * - Melee skills (`isRanged: false`) can hit any melee-reachable revealed monster OR any adjacent covered tile!
+ */
+export function canTargetTileForSkill(
+  state: GameState,
+  slotIndex: number,
+  row: number,
+  col: number
+): boolean {
+  const eq = state.player.activeSkills[slotIndex];
+  if (!eq) return false;
+  const tpl = getSkillTemplate(eq.skillId);
+  const eff = tpl.active;
+  if (!eff || tpl.targetType === 'none') return false;
+
+  const tile = state.grid[row]?.[col];
+  if (!tile) return false;
+
+  const isRanged = eff.isRanged === true;
+  const k = tileKey(row, col);
+
+  // Cross-blast skills can target any tile (if ranged) or reachable/connected tiles (if melee)
+  if (tpl.targetType === 'any_tile') {
+    if (isRanged) return true;
+    const reach = computeConnectedReach(state);
+    return reach.walkable.has(k) || reach.meleeMonsters.has(k) || reach.adjacentCovered.has(k);
+  }
+
+  // Targeted monster skills: can target revealed alive monster OR covered tile (blind ambush!)
+  if (tile.revealed) {
+    if (tile.content !== 'monster' || !tile.monster || tile.monster.hp <= 0) return false;
+    if (isRanged) return true;
+    return getMeleeReachableMonsterKeys(state).has(k);
+  }
+
+  // Covered stone slab (blind-cast ambush!)
+  if (!eff.canBlindCast) return false;
+  if (isRanged) return true;
+  return getReachableTileKeys(state).has(k);
 }
 
 export function getActiveTileClueDistance(state: GameState, tile: Tile): number | null {
@@ -219,6 +302,33 @@ function captureOneTimeClue(state: GameState, tile: Tile): number | null {
   tile.clueDistance = minDist;
   tile.clueTargets = targets;
   return minDist;
+}
+
+export function countAliveMonstersOnFloor(state: GameState): number {
+  let count = 0;
+  for (let r = 0; r < state.rows; r++) {
+    for (let c = 0; c < state.cols; c++) {
+      const t = state.grid[r][c];
+      if (t.content === 'monster' && t.monster && t.monster.hp > 0) count++;
+    }
+  }
+  return count;
+}
+
+function revealAllRemainingAfterClear(state: GameState): void {
+  let revealedAny = 0;
+  for (let r = 0; r < state.rows; r++) {
+    for (let c = 0; c < state.cols; c++) {
+      const t = state.grid[r][c];
+      if (!t.revealed) {
+        revealTileInternal(state, t, true);
+        revealedAny++;
+      }
+    }
+  }
+  if (revealedAny > 0) {
+    addLog(state, `🌟 本层所有怪物已肃清！剩余 ${revealedAny} 块石板已自动全部翻开！`, 'system');
+  }
 }
 
 export function getRevealedMonsters(state: GameState): Array<{ tile: Tile; monster: MonsterEntity }> {
@@ -949,6 +1059,12 @@ function damageMonster(
     }
 
     gainXp(state, totalXp);
+
+    // Clear-all-monsters bonus: immediately reveal all remaining stone slabs on this floor!
+    if (countAliveMonstersOnFloor(state) === 0) {
+      revealAllRemainingAfterClear(state);
+    }
+
     return { killed: true, dealt: dmg };
   }
 
@@ -1025,8 +1141,15 @@ function advanceRound(state: GameState): void {
     burnExtra += Math.max(1, Math.round(p.baseValue * p.utilityMult));
   }
 
+  const meleeSet = getMeleeReachableMonsterKeys(state);
   const monsters = getRevealedMonsters(state);
   for (const { tile, monster } of monsters) {
+    // Monsters ambushed by a blind skill on an unflipped tile skip attacking on this turn!
+    if (monster.ambushedThisTurn) {
+      monster.ambushedThisTurn = false;
+      continue;
+    }
+
     if (monster.status.burn > 0 && monster.hp > 0) {
       const burnDmg = 2 + monster.status.burn * 2 + burnExtra;
       const res = damageMonster(state, tile, burnDmg, 'burn', 'full');
@@ -1045,7 +1168,10 @@ function advanceRound(state: GameState): void {
       monster.countdown--;
       if (monster.countdown <= 0) {
         executeMonsterAttack(state, tile, monster);
-        monster.countdown = monster.maxCountdown;
+        const isAdjacentOrConnected = meleeSet.has(tileKey(tile.row, tile.col));
+        // Connected/engaged monsters reset to maxCountdown (1 for regular mobs, 2 for Boss);
+        // distant unconnected pre-revealed monsters recharge over 4 turns to pressure without impossible wipes!
+        monster.countdown = isAdjacentOrConnected ? monster.maxCountdown : Math.max(4, monster.maxCountdown);
       }
     }
 
@@ -1156,6 +1282,10 @@ export function clickTile(state: GameState, row: number, col: number): ActionRes
   const tile = state.grid[row]?.[col];
   if (!tile) return { ok: false, sound: 'error' };
 
+  if (tile.content === 'pit') {
+    return { ok: false, sound: 'locked', message: '深坑障碍格，无法通行，请绕路探索！' };
+  }
+
   if (!tile.revealed) {
     const k = tileKey(row, col);
     const reachable = getReachableTileKeys(state);
@@ -1174,6 +1304,12 @@ export function clickTile(state: GameState, row: number, col: number): ActionRes
   }
 
   if (tile.content === 'monster' && tile.monster && tile.monster.hp > 0) {
+    const meleeSet = getMeleeReachableMonsterKeys(state);
+    if (!meleeSet.has(tileKey(row, col))) {
+      addLog(state, `距离过远！普通攻击无法触及未连通的远方怪物，请先翻板冲过去或使用远程技能！`, 'system');
+      return { ok: false, sound: 'locked', message: '距离过远，请翻板靠近或用远程技能！' };
+    }
+
     const atk = getEffectiveAtk(state);
     const m = tile.monster;
 
@@ -1361,18 +1497,42 @@ export function castActiveSkill(
   const def = getEffectiveDef(state);
   const spellBonus = state.player.nextSpellBonus;
   let consumedSpellBonus = false;
-  let skipRoundTick = !tpl.endsTurn;
+  // Every active skill consumes 1 turn! (Only Warrior kill-chain passive can refund turn on kill)
+  let skipRoundTick = false;
 
   if (tpl.targetType === 'monster') {
     if (targetRow === undefined || targetCol === undefined) {
-      return { ok: false, sound: 'error', message: '请选择目标怪物' };
+      return { ok: false, sound: 'error', message: '请选择目标怪物或未翻石板' };
     }
-    const tile = state.grid[targetRow]?.[targetCol];
-    if (!tile || !tile.revealed || tile.content !== 'monster' || !tile.monster || tile.monster.hp <= 0) {
-      return { ok: false, sound: 'error', message: '请点击已显露的怪物' };
+    if (!canTargetTileForSkill(state, slotIndex, targetRow, targetCol)) {
+      return {
+        ok: false,
+        sound: 'locked',
+        message: eff.isRanged ? '请选择怪物或未翻石板' : '近战技能只能攻击已连通的怪物或相邻未翻石板',
+      };
     }
 
+    const tile = state.grid[targetRow][targetCol];
     state.player.mp -= tpl.cost;
+
+    const wasHidden = !tile.revealed;
+    if (wasHidden) {
+      revealTileInternal(state, tile, true);
+    }
+
+    // If blind-cast hit a covered tile with NO monster underneath: tile is flipped, skill misses, turn ends!
+    if (tile.content !== 'monster' || !tile.monster || tile.monster.hp <= 0) {
+      addFloat(state, targetRow, targetCol, '未命中怪', '#a99881');
+      addLog(
+        state,
+        `【${rm.shortName}·${tpl.icon}${tpl.name}】击碎了 (${targetRow + 1},${targetCol + 1}) 石板，但下方没有怪物。`,
+        'info'
+      );
+      triggerSkillCastPassives(state);
+      advanceRound(state);
+      return { ok: true, sound: 'flip' };
+    }
+
     const m = tile.monster;
     let rawDmg = 0;
 
@@ -1409,13 +1569,23 @@ export function castActiveSkill(
     if (eff.poisonStacks) m.status.poison += Math.round(eff.poisonStacks * rm.flatBonus);
 
     const res = damageMonster(state, tile, rawDmg, 'skill', eff.pierce ?? 'none');
+    if (wasHidden && !res.killed && tile.monster) {
+      // Ambush rule: hitting a hidden monster with a skill prevents it from attacking this turn!
+      tile.monster.ambushedThisTurn = true;
+      addFloat(state, targetRow, targetCol, '🎯偷袭免反击!', '#72efdd');
+    }
+
     if (eff.healFlat) {
       state.player.hp = Math.min(state.player.maxHp, state.player.hp + Math.round(eff.healFlat * rm.flatBonus));
     }
     if (eff.lifestealPct && res.dealt > 0) {
       state.player.hp = Math.min(state.player.maxHp, state.player.hp + Math.round(res.dealt * eff.lifestealPct));
     }
-    addLog(state, `释放【${rm.shortName}·${tpl.icon}${tpl.name}】对 ${m.name} 造成 ${res.dealt} 点伤害！`, 'skill');
+    addLog(
+      state,
+      `${wasHidden ? '🎯 盲打偷袭！' : ''}释放【${rm.shortName}·${tpl.icon}${tpl.name}】对 ${m.name} 造成 ${res.dealt} 点伤害${wasHidden && !res.killed ? '（本回合不反击！）' : '！'}`,
+      'skill'
+    );
 
     if (res.killed && getPassivesByHook(state, 'kill_chain').length > 0) {
       shatterAdjacentTile(state, targetRow, targetCol);
@@ -1425,6 +1595,9 @@ export function castActiveSkill(
   } else if (tpl.targetType === 'any_tile') {
     if (targetRow === undefined || targetCol === undefined) {
       return { ok: false, sound: 'error', message: '请选择目标石板' };
+    }
+    if (!canTargetTileForSkill(state, slotIndex, targetRow, targetCol)) {
+      return { ok: false, sound: 'locked', message: '目标超出近战技能范围' };
     }
     state.player.mp -= tpl.cost;
     const f = computeAtkFormula(eq.rarity, eff.baseFlat ?? 3, eff.ratioScale ?? 1.0);
@@ -1442,18 +1615,22 @@ export function castActiveSkill(
     for (const [r, c] of coords) {
       const t = state.grid[r]?.[c];
       if (!t) continue;
-      if (!t.revealed) revealTileInternal(state, t, true);
+      const wasHidden = !t.revealed;
+      if (wasHidden) revealTileInternal(state, t, true);
       if (t.content === 'monster' && t.monster && t.monster.hp > 0) {
         if (eff.burnStacks) t.monster.status.burn += eff.burnStacks;
         if (eff.poisonStacks) t.monster.status.poison += Math.round(eff.poisonStacks * rm.flatBonus);
         if (eff.armorBreakTurns) t.monster.status.armorBreak = Math.max(t.monster.status.armorBreak, eff.armorBreakTurns);
-        damageMonster(state, t, rawDmg, 'skill', eff.pierce ?? 'half');
+        const res = damageMonster(state, t, rawDmg, 'skill', eff.pierce ?? 'half');
+        if (wasHidden && !res.killed && t.monster) {
+          t.monster.ambushedThisTurn = true;
+        }
         hits++;
       }
     }
-    addLog(state, `释放【${rm.shortName}·${tpl.icon}${tpl.name}】轰击十字区域，命中 ${hits} 只怪物！`, 'skill');
+    addLog(state, `释放【${rm.shortName}·${tpl.icon}${tpl.name}】轰击十字区域，命中 ${hits} 只怪物（偷袭翻出怪本回合不反击）！`, 'skill');
   } else {
-    // Non-targeted AOE or Self-Buff
+    // Non-targeted AOE or Self-Buff (always consumes 1 turn!)
     state.player.mp -= tpl.cost;
     if (eff.selfHpCost) state.player.hp -= eff.selfHpCost;
 
@@ -1481,7 +1658,10 @@ export function castActiveSkill(
       const f = computeAtkFormula(eq.rarity, eff.baseFlat ?? 2, eff.ratioScale ?? 0.8);
       const rawDmg = Math.round(atk * f.ratio + f.flat + spellBonus);
       consumedSpellBonus = true;
-      const monsters = getRevealedMonsters(state);
+      const meleeSet = eff.isRanged ? null : getMeleeReachableMonsterKeys(state);
+      const monsters = getRevealedMonsters(state).filter(
+        ({ tile }) => meleeSet === null || meleeSet.has(tileKey(tile.row, tile.col))
+      );
       for (const { tile, monster } of monsters) {
         if (eff.freezeTurns) {
           const ft = rm.rank >= 3 ? eff.freezeTurns + 1 : eff.freezeTurns;
@@ -1498,9 +1678,9 @@ export function castActiveSkill(
       if (eff.poisonStacks) {
         triggerPoisonOnAll(state, '瘟疫爆发');
       }
-      addLog(state, `释放【${rm.shortName}·${tpl.icon}${tpl.name}】覆盖全场 ${monsters.length} 只怪物！`, 'skill');
+      addLog(state, `释放【${rm.shortName}·${tpl.icon}${tpl.name}】覆盖 ${monsters.length} 只怪物！`, 'skill');
     } else {
-      addLog(state, `释放【${rm.shortName}·${tpl.icon}${tpl.name}】！`, 'skill');
+      addLog(state, `释放【${rm.shortName}·${tpl.icon}${tpl.name}】（耗 1 回合）！`, 'skill');
     }
   }
 

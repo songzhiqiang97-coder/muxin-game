@@ -129,6 +129,44 @@ export function generateFloorGrid(
     return grid[pos.row][pos.col];
   };
 
+  // 1b. Place Impassable Pit Obstacles (`pit`) while strictly guaranteeing 100% BFS connectivity
+  // from Entrance to EVERY non-pit tile on the board (and keeping all 4 immediate entrance neighbors open)!
+  const isBoardConnected = (pitSet: Set<string>): boolean => {
+    const visited = new Set<string>([`${entranceRow},${entranceCol}`]);
+    const queue: Array<{ r: number; c: number }> = [{ r: entranceRow, c: entranceCol }];
+    const dirs = [[-1, 0], [1, 0], [0, -1], [0, 1]];
+    while (queue.length > 0) {
+      const { r, c } = queue.shift()!;
+      for (const [dr, dc] of dirs) {
+        const nr = r + dr;
+        const nc = c + dc;
+        if (nr < 0 || nr >= rows || nc < 0 || nc >= cols) continue;
+        const k = `${nr},${nc}`;
+        if (pitSet.has(k) || visited.has(k)) continue;
+        visited.add(k);
+        queue.push({ r: nr, c: nc });
+      }
+    }
+    return visited.size === rows * cols - pitSet.size;
+  };
+
+  const targetPits = Math.max(0, Math.min(Math.floor(rows * cols * 0.16), Math.round(config.pitsPerFloor ?? 4)));
+  const pitSet = new Set<string>();
+  const pitCandidates = allFreeCoords(1.5); // Keep entrance's 4 immediate neighbors open!
+  for (const pos of pitCandidates) {
+    if (pitSet.size >= targetPits) break;
+    const k = `${pos.row},${pos.col}`;
+    pitSet.add(k);
+    if (isBoardConnected(pitSet)) {
+      const t = claim(pos);
+      t.content = 'pit';
+      t.revealed = true;
+      t.collected = true;
+    } else {
+      pitSet.delete(k);
+    }
+  }
+
   // 2. Boss at radius >= bossMinDistance, drops 1 Key & unlocks Exit
   const bossRadius = Math.max(2, config.bossMinDistance);
   let bossCandidates = allFreeCoords(bossRadius);
@@ -189,6 +227,7 @@ export function generateFloorGrid(
   const modeExtra = mode === 'coop' ? 6 : 0;
   const monsterCount = Math.max(3, Math.min(Math.floor(rows * cols * 0.36), rawMonsterCount + modeExtra));
 
+  const regularMonsterTiles: Tile[] = [];
   for (let i = 0; i < monsterCount; i++) {
     const pos = nextFree();
     if (!pos) break;
@@ -196,6 +235,25 @@ export function generateFloorGrid(
     const t = claim(pos);
     t.content = 'monster';
     t.monster = instantiateMonster(tpl, floor, mode, false, i + 1, config, false);
+    regularMonsterTiles.push(t);
+  }
+
+  // 5b. Pre-reveal monsters on every floor (Floor 1 = 1, Floor 2 = 2, ..., Floor 10 = 10!)
+  // Forces melee players to push out and clear them, while ranged mages can snipe them!
+  const targetPreReveal = Math.min(
+    regularMonsterTiles.length,
+    Math.max(1, Math.round(floor * (config.preRevealedPerFloor ?? 1)))
+  );
+  const preCandidates = rng.shuffle([...regularMonsterTiles]);
+  for (let i = 0; i < targetPreReveal; i++) {
+    const mt = preCandidates[i];
+    mt.revealed = true;
+    if (mt.monster) {
+      // Distant pre-revealed monsters charge up over 2~4 turns before firing across the room;
+      // once you engage them in melee range, they attack every 1 turn!
+      const mDist = Math.abs(mt.row - entranceRow) + Math.abs(mt.col - entranceCol);
+      mt.monster.countdown = Math.max(2, Math.min(4, Math.ceil(mDist / 2) + 1));
+    }
   }
 
   // 6. Healing Springs

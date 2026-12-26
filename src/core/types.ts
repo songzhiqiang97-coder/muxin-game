@@ -13,6 +13,7 @@ export type SkillTargetType = 'none' | 'monster' | 'any_tile';
 export type TileContentType =
   | 'empty'
   | 'entrance'
+  | 'pit'
   | 'monster'
   | 'key'
   | 'exit'
@@ -56,6 +57,7 @@ export interface MonsterEntity {
   maxCountdown: number;
   epReward: number;
   dropsKey?: boolean;
+  ambushedThisTurn?: boolean; // Hit by a skill while hidden -> skips attacking on the reveal turn!
   status: MonsterStatus;
 }
 
@@ -151,6 +153,8 @@ export interface BalanceConfig {
   emptyClueChance: number;
   baseMonstersPerFloor: number;
   monstersPerFloorStep: number;
+  preRevealedPerFloor: number; // Default 1 (Floor 1 = 1 pre-revealed, Floor 2 = 2, ..., Floor 10 = 10)
+  pitsPerFloor: number; // Impassable chasm/pit obstacle tiles (100% connectivity guaranteed)
   chestsPerFloor: number;
   monsterAttackInterval: number;
   bossAttackInterval: number;

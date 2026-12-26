@@ -48,6 +48,8 @@ export function getRoleBaseStats(roleId: RoleId) {
 
 export interface ActiveSkillEffect {
   mode: 'single_dmg' | 'aoe_dmg' | 'cross_blast' | 'self_buff' | 'detonate_poison' | 'detonate_burn';
+  isRanged?: boolean; // true = can hit ANY revealed monster or ANY covered tile ignoring distance!
+  canBlindCast?: boolean; // true = can target covered stone slabs to ambush hidden monsters!
   baseFlat?: number;
   ratioScale?: number;
   pierce?: 'none' | 'half' | 'full';
@@ -155,11 +157,20 @@ function makeActive(
   icon: string,
   cost: number,
   targetType: SkillTargetType,
-  endsTurn: boolean,
+  _endsTurn: boolean,
   active: ActiveSkillEffect,
   descFn: (r: RarityId) => string,
   extra?: { isStarter?: boolean; minRarity?: RarityId }
 ): FullSkillTemplate {
+  // All active skills consume 1 turn!
+  // Targeted offensive skills can blind-cast onto covered tiles to ambush hidden monsters.
+  const normalizedActive: ActiveSkillEffect = {
+    ...active,
+    isRanged: active.isRanged ?? (roleId === 'mage' || (roleId === 'cleric' && targetType !== 'none')),
+    canBlindCast:
+      active.canBlindCast ??
+      (targetType === 'monster' || targetType === 'any_tile'),
+  };
   return {
     id,
     roleId,
@@ -169,8 +180,8 @@ function makeActive(
     icon,
     cost,
     targetType,
-    endsTurn,
-    active,
+    endsTurn: true,
+    active: normalizedActive,
     description: descFn,
     isStarter: extra?.isStarter,
     minRarity: extra?.minRarity,
@@ -208,18 +219,18 @@ const SKILL_LIST: FullSkillTemplate[] = [
   // 🔴 战士 WARRIOR — 12 Active + 12 Passive = 24 Distinct Skills
   // =========================================================================
   makeActive(
-    'w_slash', 'warrior', '破阵斩', '初始剑术', '⚔️', 2, 'monster', true,
-    { mode: 'single_dmg', baseFlat: 3, ratioScale: 1.0, pierce: 'none' },
-    (r) => `单体剑术：对目标造成（${computeAtkFormula(r, 3, 1.0).text}）物理伤害。`,
+    'w_slash', 'warrior', '破阵斩', '初始近战', '⚔️', 3, 'monster', true,
+    { mode: 'single_dmg', baseFlat: 4, ratioScale: 1.0, pierce: 'none', isRanged: false },
+    (r) => `近战剑术（可盲劈相邻未翻板）：造成（${computeAtkFormula(r, 4, 1.0).text}）物理伤害；盲劈命中怪时该怪本回合不反击。`,
     { isStarter: true }
   ),
   makeActive(
-    'w_raise_shield', 'warrior', '举盾坚守', '盾甲', '🛡️', 2, 'none', false,
-    { mode: 'self_buff', shieldFlat: 5, defShieldBase: 1, guard: true, isHealOrShield: true },
+    'w_raise_shield', 'warrior', '举盾坚守', '盾甲', '🛡️', 2, 'none', true,
+    { mode: 'self_buff', shieldFlat: 6, defShieldBase: 1, guard: true, isHealOrShield: true },
     (r) => {
       const rm = getRarityMeta(r);
       const dm = rm.rank <= 1 ? 1 : rm.rank <= 3 ? 2 : 3;
-      return `瞬发（不耗回合）：获得（${Math.round(5 * rm.flatBonus)} + 防御×${dm}）护盾，本轮受伤害减半。`;
+      return `耗1回合：获得（${Math.round(6 * rm.flatBonus)} + 防御×${dm}）护盾，本轮受伤害减半。`;
     }
   ),
   makeActive(
@@ -237,9 +248,9 @@ const SKILL_LIST: FullSkillTemplate[] = [
     (r) => `破甲重击：穿透半数防御造成（${computeAtkFormula(r, 4, 1.1).text}）伤害，并破甲 2 轮。`
   ),
   makeActive(
-    'w_blood_fury', 'warrior', '浴血狂袭', '猛攻', '💢', 2, 'none', false,
-    { mode: 'self_buff', selfHpCost: 5, atkBuffBase: 2.5, mpGain: 2 },
-    (r) => `瞬发（耗5生命）：3 轮内攻击 +${Math.round(2.5 * getRarityMeta(r).utilityMult)}，并回复 2 魔力。`
+    'w_blood_fury', 'warrior', '浴血狂袭', '猛攻', '💢', 2, 'none', true,
+    { mode: 'self_buff', selfHpCost: 5, atkBuffBase: 3.0, mpGain: 3 },
+    (r) => `耗1回合（耗5生命）：3 轮内攻击 +${Math.round(3.0 * getRarityMeta(r).utilityMult)}，并回复 3 魔力。`
   ),
   makeActive(
     'w_whirlwind', 'warrior', '旋风利刃', '猛攻', '🌀', 4, 'none', true,
@@ -312,9 +323,9 @@ const SKILL_LIST: FullSkillTemplate[] = [
   // 🔵 法师 MAGE — 12 Active + 12 Passive = 24 Distinct Skills
   // =========================================================================
   makeActive(
-    'm_arcane_bolt', 'mage', '奥术飞弹', '初始法术', '✨', 2, 'monster', true,
-    { mode: 'single_dmg', baseFlat: 4, ratioScale: 1.0, pierce: 'half' },
-    (r) => `单体法术（穿透50%防御）：造成（${computeAtkFormula(r, 4, 1.0).text}）奥术伤害。`,
+    'm_arcane_bolt', 'mage', '奥术飞弹', '初始远程', '✨', 3, 'monster', true,
+    { mode: 'single_dmg', baseFlat: 5, ratioScale: 1.0, pierce: 'half', isRanged: true },
+    (r) => `远程法术（无视距离 · 可盲打任意未翻板）：穿透50%防御造成（${computeAtkFormula(r, 5, 1.0).text}）伤害。`,
     { isStarter: true }
   ),
   makeActive(
@@ -338,14 +349,14 @@ const SKILL_LIST: FullSkillTemplate[] = [
     (r) => `全场烈焰：对所有已显露怪物造成（${computeAtkFormula(r, 4, 0.9).text}）穿透火伤并挂 2 层灼烧。`
   ),
   makeActive(
-    'm_ice_barrier', 'mage', '寒冰护体', '冰系', '🧊', 2, 'none', false,
-    { mode: 'self_buff', shieldFlat: 6, iceBarrier: true, isHealOrShield: true },
-    (r) => `瞬发（不耗回合）：获得 +${Math.round(6 * getRarityMeta(r).flatBonus)} 护盾，2 轮内反手冻结攻击者 1 回合！`
+    'm_ice_barrier', 'mage', '寒冰护体', '冰系', '🧊', 2, 'none', true,
+    { mode: 'self_buff', shieldFlat: 7, iceBarrier: true, isHealOrShield: true },
+    (r) => `耗1回合：获得 +${Math.round(7 * getRarityMeta(r).flatBonus)} 护盾，2 轮内反手冻结攻击者 1 回合！`
   ),
   makeActive(
-    'm_mana_surge', 'mage', '奥术涌流', '奥术', '🔮', 1, 'none', false,
-    { mode: 'self_buff', mpGain: 4, nextSpellBonusBase: 5 },
-    (r) => `瞬发（不耗回合）：回复 4 魔力，下一次释放伤害技能额外 +${Math.round(5 * getRarityMeta(r).flatBonus)} 伤害！`,
+    'm_mana_surge', 'mage', '奥术涌流', '奥术', '🔮', 1, 'none', true,
+    { mode: 'self_buff', mpGain: 5, nextSpellBonusBase: 6 },
+    (r) => `耗1回合：回复 5 魔力，下一次释放伤害技能额外 +${Math.round(6 * getRarityMeta(r).flatBonus)} 伤害！`,
     { minRarity: 'blue' }
   ),
   makeActive(
@@ -368,9 +379,9 @@ const SKILL_LIST: FullSkillTemplate[] = [
     }
   ),
   makeActive(
-    'm_arcane_shield', 'mage', '奥术护壁', '奥术', '🔷', 2, 'none', false,
-    { mode: 'self_buff', shieldFlat: 5, mpGain: 2, isHealOrShield: true },
-    (r) => `瞬发（不耗回合）：获得 +${Math.round(5 * getRarityMeta(r).flatBonus)} 护盾并回复 2 点魔力。`
+    'm_arcane_shield', 'mage', '奥术护壁', '奥术', '🔷', 2, 'none', true,
+    { mode: 'self_buff', shieldFlat: 6, mpGain: 3, isHealOrShield: true },
+    (r) => `耗1回合：获得 +${Math.round(6 * getRarityMeta(r).flatBonus)} 护盾并回复 3 点魔力。`
   ),
   makeActive(
     'm_chain_lightning', 'mage', '连锁闪电', '奥术', '⚡', 4, 'none', true,
@@ -409,9 +420,9 @@ const SKILL_LIST: FullSkillTemplate[] = [
   // 🟡 牧师 CLERIC — 12 Active + 12 Passive = 24 Distinct Skills
   // =========================================================================
   makeActive(
-    'c_heal', 'cleric', '圣光愈合', '初始治疗', '💚', 3, 'none', false,
-    { mode: 'self_buff', healFlat: 8, isHealOrShield: true },
-    (r) => `单体治疗（瞬发）：立刻回复 ${Math.round(8 * getRarityMeta(r).flatBonus)} 点生命值。`,
+    'c_heal', 'cleric', '圣光愈合', '初始治疗', '💚', 4, 'none', true,
+    { mode: 'self_buff', healFlat: 10, isHealOrShield: true },
+    (r) => `单体治疗（耗1回合）：立刻回复 ${Math.round(10 * getRarityMeta(r).flatBonus)} 点生命值。`,
     { isStarter: true }
   ),
   makeActive(
@@ -447,9 +458,9 @@ const SKILL_LIST: FullSkillTemplate[] = [
     { minRarity: 'blue' }
   ),
   makeActive(
-    'c_immortal_vow', 'cleric', '不朽圣契', '医疗', '🕊️', 4, 'none', false,
-    { mode: 'self_buff', shieldFlat: 10, immortal: true, isHealOrShield: true },
-    (r) => `瞬发（不耗回合）：获得 +${Math.round(10 * getRarityMeta(r).flatBonus)} 护盾并附加一次免死圣契！`,
+    'c_immortal_vow', 'cleric', '不朽圣契', '医疗', '🕊️', 4, 'none', true,
+    { mode: 'self_buff', shieldFlat: 12, immortal: true, isHealOrShield: true },
+    (r) => `耗1回合：获得 +${Math.round(12 * getRarityMeta(r).flatBonus)} 护盾并附加一次免死圣契！`,
     { minRarity: 'purple' }
   ),
   makeActive(
@@ -464,11 +475,11 @@ const SKILL_LIST: FullSkillTemplate[] = [
     (r) => `十字毒爆：炸开十字 5 格石板，对范围内怪物造成伤害并叠加 ${Math.round(2.2 * getRarityMeta(r).flatBonus)} 层中毒！`
   ),
   makeActive(
-    'c_blessed_shield', 'cleric', '祝福圣盾', '医疗', '🛡️', 2, 'none', false,
-    { mode: 'self_buff', shieldFlat: 5, healFlat: 4, isHealOrShield: true },
+    'c_blessed_shield', 'cleric', '祝福圣盾', '医疗', '🛡️', 2, 'none', true,
+    { mode: 'self_buff', shieldFlat: 6, healFlat: 5, isHealOrShield: true },
     (r) => {
       const rm = getRarityMeta(r);
-      return `瞬发（不耗回合）：获得 +${Math.round(5 * rm.flatBonus)} 护盾并回复 ${Math.round(4 * rm.flatBonus)} 生命。`;
+      return `耗1回合：获得 +${Math.round(6 * rm.flatBonus)} 护盾并回复 ${Math.round(5 * rm.flatBonus)} 生命。`;
     }
   ),
   makeActive(
