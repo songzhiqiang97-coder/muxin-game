@@ -1,0 +1,17 @@
+{
+  "name": "muxin-game",
+  "private": true,
+  "version": "0.1.0",
+  "description": "古代遗迹/神庙风《不思议迷宫》式翻地板单人+三人联机闯关游戏",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "typescript": "^5.8.2",
+    "vite": "^6.2.0"
+  }
+}
