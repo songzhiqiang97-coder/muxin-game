@@ -220,6 +220,13 @@ export class TempleApp {
     if (!eq) return;
     const tpl = getSkillTemplate(eq.skillId);
 
+    if ((eq.currentCd ?? 0) > 0) {
+      soundEngine.play('error');
+      this.showToast(`【${tpl.name}】冷却中（还剩 ${eq.currentCd} 回合）`);
+      this.render();
+      return;
+    }
+
     if (this.gameState.player.mp < tpl.cost) {
       soundEngine.play('error');
       this.showToast(`释放【${tpl.name}】需要 ${tpl.cost} 点魔力`);
@@ -315,7 +322,7 @@ export class TempleApp {
             <span>⚡ ${st.baseMaxMp}</span>
           </div>
           <div class="role-starter-box">
-            <strong>[Q] ${starter.icon} ${starter.name}</strong>（${starter.cost}⚡）：${starter.description('white')}
+            <strong>[Q] ${starter.icon} ${starter.name}</strong>（${starter.cost}⚡ · CD${starter.cooldown}）：${starter.description('white')}
           </div>
           <div class="role-tagline">${r.tagline}</div>
         </button>
@@ -332,7 +339,7 @@ export class TempleApp {
         ? `
         <div class="panel">
           <div class="panel-title">
-            <span>选择难度与职业（每职业 24 专属技能 · 自由构筑）</span>
+            <span>选择难度与职业（24 职业专属 + 12 全职业中立技能）</span>
             <span class="panel-sub">${cfg.maxFloors}层 · ${cfg.soloBoardSize}×${cfg.soloBoardSize} · ${cfg.chestsPerFloor}箱=${cfg.chestsPerFloor}钥匙</span>
           </div>
           <div class="diff-grid">${diffHtml}</div>
@@ -369,7 +376,7 @@ export class TempleApp {
       <div class="app-shell">
         <header class="lobby-header">
           <div class="lobby-badge-row">
-            <span class="lobby-badge">V0.4 · 72专属技能 · 10格技能背包 · 三同色合成三选一 · 深度运营难度</span>
+            <span class="lobby-badge">V0.6 · 84技能(含12全职业中立探查) · 技能冷却CD · 10格背包三合一 · 深坑绕路</span>
             ${isTunerConnected() ? `<span class="tuner-pill">🔧 数值修改器已连接</span>` : ''}
           </div>
           <h1 class="lobby-title">遗迹试炼 · RELIC TRIAL</h1>
@@ -467,7 +474,7 @@ export class TempleApp {
       this.armedSlotIndex !== null &&
       canTargetTileForSkill(state, this.armedSlotIndex, tile.row, tile.col);
 
-    if (tile.content === 'pit') {
+    if (tile.revealed && tile.content === 'pit') {
       return `
         <button class="tile revealed pit-tile ${isValidTarget ? 'target-valid' : ''}"
           data-row="${tile.row}" data-col="${tile.col}"
@@ -481,17 +488,26 @@ export class TempleApp {
 
     if (!tile.revealed) {
       const stateClass = isLocked ? 'locked' : isReachable ? 'reachable' : 'distant';
+      const scoutClass = tile.scoutMark ? `scout-${tile.scoutMark}` : '';
+      let scoutBadgeHtml = '';
+      if (tile.scoutMark === 'boss') scoutBadgeHtml = `<span class="scout-badge scout-b-boss">👑BOSS</span>`;
+      else if (tile.scoutMark === 'monster') scoutBadgeHtml = `<span class="scout-badge scout-b-mob">👁️潜怪</span>`;
+      else if (tile.scoutMark === 'treasure') scoutBadgeHtml = `<span class="scout-badge scout-b-loot">🎁宝物</span>`;
+      else if (tile.scoutMark === 'scan_danger') scoutBadgeHtml = `<span class="scout-badge scout-b-danger">⚠️藏怪</span>`;
+      else if (tile.scoutMark === 'scan_safe') scoutBadgeHtml = `<span class="scout-badge scout-b-safe">✓安全</span>`;
+
       const title = isValidTarget
-        ? '可盲打偷袭此未翻石板！若下方藏怪将直接受伤且本回合不反击'
+        ? '可盲打偷袭/侦测此未翻石板！若下方藏怪将直接受伤且本回合不反击'
         : isLocked
           ? '被相邻未冻结的怪物封锁，请先清除或冰冻怪物！'
           : isReachable
             ? '点击翻开石板（耗1回合，+1魔力；翻出怪当回合立刻攻击）'
             : '距离过远，请先翻开相邻石板逐步探索过去';
       return `
-        <button class="tile covered ${stateClass} ${isValidTarget ? 'target-valid' : ''}"
+        <button class="tile covered ${stateClass} ${scoutClass} ${isValidTarget ? 'target-valid' : ''}"
           data-row="${tile.row}" data-col="${tile.col}" title="${title}">
           <div class="rune-mark">${getRuneSvg(tile.runeVariant)}</div>
+          ${scoutBadgeHtml}
           ${isLocked ? `<div class="tile-lock-overlay">${ITEM_ICONS.lock}</div>` : ''}
           ${floatsHtml}
         </button>
@@ -664,7 +680,7 @@ export class TempleApp {
                   style="--r-color:${rm.color};--r-bg:${rm.bgTint}">
                   <div class="bag-item-top">
                     <span class="bag-item-name">${tpl.icon} <strong>${tpl.name}</strong></span>
-                    <span class="rarity-pill" style="color:${rm.color};border-color:${rm.color}">${rm.shortName} · ${tpl.kind === 'active' ? `${tpl.cost}⚡` : '被动'}</span>
+                    <span class="rarity-pill" style="color:${rm.color};border-color:${rm.color}">${rm.shortName} · ${tpl.kind === 'active' ? `${tpl.cost}⚡·CD${tpl.cooldown}` : '被动'}</span>
                   </div>
                   <div class="bag-item-desc">${tpl.description(item.rarity)}</div>
                   <div class="bag-item-actions">
@@ -758,7 +774,7 @@ export class TempleApp {
               <div class="choice-rarity-tag" style="color:${rm.color}">${rm.name}</div>
               <div class="choice-icon">${tpl.icon}</div>
               <div class="choice-title">${tpl.name}</div>
-              <div class="choice-sub">${c.kind === 'active' ? `主动技能 · ${tpl.cost}⚡` : '被动技能'} · ${tpl.tag}</div>
+              <div class="choice-sub">${c.kind === 'active' ? `主动技能 · ${tpl.cost}⚡ · CD${tpl.cooldown}` : '被动技能'} · ${tpl.roleId === 'neutral' ? '中立/' : ''}${tpl.tag}</div>
               <div class="choice-desc">${tpl.description(c.rarity)}</div>
               <div class="choice-pick-btn" style="border-color:${rm.color};color:${rm.color}">选择此合成技能</div>
             </button>
@@ -792,12 +808,12 @@ export class TempleApp {
         <div class="modal-backdrop">
           <div class="modal-card modal-chest">
             <h2>🎁 职业技能宝箱开启！</h2>
-            <p>掉落【${roleMeta.name}】专属${ch.kind === 'active' ? '主动' : '被动'}技能</p>
+            <p>掉落【${tpl.roleId === 'neutral' ? '全职业中立' : roleMeta.name}】${ch.kind === 'active' ? '主动' : '被动'}技能</p>
             <div class="choice-card single-chest-card rarity-card-${ch.rarity}" style="--r-color:${rm.color};--r-bg:${rm.bgTint}">
               <div class="choice-rarity-tag" style="color:${rm.color}">${rm.name}</div>
               <div class="choice-icon">${tpl.icon}</div>
               <div class="choice-title">${tpl.name}</div>
-              <div class="choice-sub">${tpl.tag}${ch.kind === 'active' ? ` · ${tpl.cost}⚡` : ''}</div>
+              <div class="choice-sub">${tpl.roleId === 'neutral' ? '中立/' : ''}${tpl.tag}${ch.kind === 'active' ? ` · ${tpl.cost}⚡ · CD${tpl.cooldown}` : ''}</div>
               <div class="choice-desc">${tpl.description(ch.rarity)}</div>
             </div>
             <div class="modal-actions" style="margin-top:16px">
@@ -916,13 +932,21 @@ export class TempleApp {
       }
       const tpl = getSkillTemplate(eq.skillId);
       const rm = getRarityMeta(eq.rarity);
+      const cdLeft = eq.currentCd ?? 0;
       const armed = this.armedSlotIndex === idx;
       const canCast =
-        state.player.mp >= tpl.cost && state.status === 'playing' && !hasBlockingModal(state);
+        cdLeft <= 0 &&
+        state.player.mp >= tpl.cost &&
+        state.status === 'playing' &&
+        !hasBlockingModal(state);
       const canUnequip = state.player.activeSkills.length > 1 && state.player.skillBag.length < MAX_SKILL_BAG;
+      const costOrCd =
+        cdLeft > 0
+          ? `<span class="cd-pill">⏳ 冷却 ${cdLeft}</span>`
+          : `${tpl.targetType !== 'none' ? (tpl.active?.isRanged ? '远程·' : '近战·') : ''}${tpl.cost}⚡·CD${tpl.cooldown}`;
       return `
         <div class="skill-slot-wrap">
-          <button class="skill-btn rarity-slot-${eq.rarity} ${armed ? 'armed' : ''}"
+          <button class="skill-btn rarity-slot-${eq.rarity} ${armed ? 'armed' : ''} ${cdLeft > 0 ? 'on-cooldown' : ''}"
             style="--r-color:${rm.color};--r-bg:${rm.bgTint}"
             data-active-idx="${idx}" ${canCast ? '' : 'disabled'}>
             <div class="skill-top">
@@ -931,7 +955,7 @@ export class TempleApp {
                 ${armed ? '🎯 ' : ''}${tpl.icon} ${tpl.name}
                 <span class="rarity-mini" style="color:${rm.color};margin-left:3px">[${rm.shortName}]</span>
               </span>
-              <span class="skill-cost">${tpl.targetType !== 'none' ? (tpl.active?.isRanged ? '远程·' : '近战·') : ''}${tpl.cost}⚡</span>
+              <span class="skill-cost">${costOrCd}</span>
             </div>
             <div class="skill-desc">${tpl.description(eq.rarity)}</div>
           </button>

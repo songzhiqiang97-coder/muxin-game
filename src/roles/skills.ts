@@ -1,6 +1,6 @@
 import { getActiveBalanceConfig } from '../core/balance';
 import { getRarityMeta } from '../core/rarity';
-import type { RarityId, RoleId, SkillKind, SkillTargetType } from '../core/types';
+import type { RarityId, RoleId, SkillKind, SkillRoleId, SkillTargetType } from '../core/types';
 
 export interface RoleMeta {
   id: RoleId;
@@ -47,7 +47,19 @@ export function getRoleBaseStats(roleId: RoleId) {
 }
 
 export interface ActiveSkillEffect {
-  mode: 'single_dmg' | 'aoe_dmg' | 'cross_blast' | 'self_buff' | 'detonate_poison' | 'detonate_burn';
+  mode:
+    | 'single_dmg'
+    | 'aoe_dmg'
+    | 'cross_blast'
+    | 'self_buff'
+    | 'detonate_poison'
+    | 'detonate_burn'
+    | 'scout_boss'
+    | 'scan_2x2'
+    | 'scout_treasure'
+    | 'smoke_bomb'
+    | 'recharge'
+    | 'safe_pickaxe';
   isRanged?: boolean; // true = can hit ANY revealed monster or ANY covered tile ignoring distance!
   canBlindCast?: boolean; // true = can target covered stone slabs to ambush hidden monsters!
   baseFlat?: number;
@@ -108,18 +120,25 @@ export interface PassiveSkillEffect {
     | 'poison_spread'
     | 'floor_grace'
     | 'poison_weaken'
-    | 'kill_soul';
+    | 'kill_soul'
+    | 'reveal_hidden_mobs'
+    | 'kill_cd_reduce'
+    | 'spring_boost'
+    | 'xp_percent'
+    | 'extra_clues'
+    | 'floor_vitality';
   baseValue: number;
 }
 
 export interface FullSkillTemplate {
   id: string;
-  roleId: RoleId;
+  roleId: SkillRoleId;
   kind: SkillKind;
   name: string;
   tag: string;
   icon: string;
   cost: number;
+  cooldown: number; // Turn cooldown after casting (0 for passives)
   targetType: SkillTargetType;
   endsTurn: boolean;
   isStarter?: boolean;
@@ -149,9 +168,24 @@ export function computeAtkFormula(
   return { ratio, flat, text: `${ratio}倍攻击 + ${flat}` };
 }
 
+function defaultCooldownFor(
+  cost: number,
+  active: ActiveSkillEffect,
+  isStarter?: boolean,
+  minRarity?: RarityId
+): number {
+  if (active.mode === 'scout_boss' || active.immortal) return 4;
+  if (active.mode === 'scout_treasure' || active.mode === 'smoke_bomb' || active.mode === 'recharge') return 3;
+  if (active.mode === 'scan_2x2' || active.mode === 'safe_pickaxe') return 2;
+  if (isStarter) return active.mode === 'self_buff' ? 2 : 1;
+  if (minRarity === 'purple') return 4;
+  if (active.mode === 'aoe_dmg' || active.mode === 'cross_blast' || cost >= 4) return 3;
+  return 2;
+}
+
 function makeActive(
   id: string,
-  roleId: RoleId,
+  roleId: SkillRoleId,
   name: string,
   tag: string,
   icon: string,
@@ -160,17 +194,21 @@ function makeActive(
   _endsTurn: boolean,
   active: ActiveSkillEffect,
   descFn: (r: RarityId) => string,
-  extra?: { isStarter?: boolean; minRarity?: RarityId }
+  extra?: { isStarter?: boolean; minRarity?: RarityId; cooldown?: number }
 ): FullSkillTemplate {
-  // All active skills consume 1 turn!
-  // Targeted offensive skills can blind-cast onto covered tiles to ambush hidden monsters.
   const normalizedActive: ActiveSkillEffect = {
     ...active,
-    isRanged: active.isRanged ?? (roleId === 'mage' || (roleId === 'cleric' && targetType !== 'none')),
+    isRanged:
+      active.isRanged ??
+      (roleId === 'mage' ||
+        roleId === 'neutral' ||
+        (roleId === 'cleric' && targetType !== 'none')),
     canBlindCast:
       active.canBlindCast ??
       (targetType === 'monster' || targetType === 'any_tile'),
   };
+  const cooldown =
+    extra?.cooldown ?? defaultCooldownFor(cost, normalizedActive, extra?.isStarter, extra?.minRarity);
   return {
     id,
     roleId,
@@ -179,6 +217,7 @@ function makeActive(
     tag,
     icon,
     cost,
+    cooldown,
     targetType,
     endsTurn: true,
     active: normalizedActive,
@@ -190,7 +229,7 @@ function makeActive(
 
 function makePassive(
   id: string,
-  roleId: RoleId,
+  roleId: SkillRoleId,
   name: string,
   tag: string,
   icon: string,
@@ -206,6 +245,7 @@ function makePassive(
     tag,
     icon,
     cost: 0,
+    cooldown: 0,
     targetType: 'none',
     endsTurn: false,
     passive,
@@ -519,6 +559,92 @@ const SKILL_LIST: FullSkillTemplate[] = [
     (r) => `每次击杀怪物额外获得 +${Math.round(2.5 * getRarityMeta(r).utilityMult)} 点探索经验。`),
   makePassive('cp_soul_harvest', 'cleric', '灵魂滋养', '医疗被动', '🕯️', { hook: 'kill_soul', baseValue: 2.0 },
     (r) => `每次击杀怪物回复 +${Math.round(2.0 * getRarityMeta(r).utilityMult)} 生命与 +1 魔力。`),
+
+  // =========================================================================
+  // ⚪ 中立 NEUTRAL — 6 Active + 6 Passive = 12 Universal Skills (All Classes!)
+  // =========================================================================
+  makeActive(
+    'n_boss_radar', 'neutral', '寻龙罗盘', '中立探查', '🧭', 2, 'none', true,
+    { mode: 'scout_boss', isRanged: true },
+    (r) =>
+      getRarityMeta(r).rank >= 4
+        ? `中立探查：直接锁定并精准标记本层守关 Boss 格，同时附赠 +10 护盾！`
+        : `中立探查：立刻感应并标记本层守关 Boss 所在的未翻石板（👑标记），方便直奔或绕开！`,
+    { cooldown: 4 }
+  ),
+  makeActive(
+    'n_scan_2x2', 'neutral', '区域侦测', '中立探查', '🔍', 2, 'any_tile', true,
+    { mode: 'scan_2x2', isRanged: true, canBlindCast: true },
+    (r) =>
+      getRarityMeta(r).rank >= 4
+        ? `中立侦测（远程）：探查目标为左上角的 2×2 区域有无隐藏怪物，并自动安全翻开区域内无怪格！`
+        : `中立侦测（远程）：探查目标为左上角的 2×2 区域内是否有隐藏怪物，并在石板上标记安全/危险！`,
+    { cooldown: 2 }
+  ),
+  makeActive(
+    'n_treasure_sense', 'neutral', '寻宝罗盘', '中立探查', '🗝️', 2, 'none', true,
+    { mode: 'scout_treasure', isRanged: true },
+    () => `中立探查：透视标记本层所有尚未翻开的技能宝箱、钥匙与圣泉所在的石板！`,
+    { cooldown: 3 }
+  ),
+  makeActive(
+    'n_smoke_bomb', 'neutral', '遗迹烟雾弹', '中立战术', '💨', 2, 'none', true,
+    { mode: 'smoke_bomb', isRanged: true, weakenTurns: 2, delayCd: 1 },
+    (r) =>
+      `中立战术：投掷烟雾弹使全场所有已显露怪物攻击倒计时 +${getRarityMeta(r).rank >= 3 ? 2 : 1} 并虚弱 2 轮！`,
+    { cooldown: 3 }
+  ),
+  makeActive(
+    'n_recharge', 'neutral', '战术调息', '中立战术', '⏳', 0, 'none', true,
+    { mode: 'recharge', isRanged: true },
+    (r) => {
+      const mp = Math.round(2 + getRarityMeta(r).rank * 0.8);
+      const cdCut = getRarityMeta(r).rank >= 3 ? 2 : 1;
+      return `中立调息（0⚡·耗1回合）：立刻回复 +${mp} 魔力，并使其他所有冷却中技能冷却 -${cdCut} 回合！`;
+    },
+    { cooldown: 3 }
+  ),
+  makeActive(
+    'n_safe_pickaxe', 'neutral', '破石飞镐', '中立探查', '⛏️', 2, 'any_tile', true,
+    { mode: 'safe_pickaxe', isRanged: true, baseFlat: 3, pierce: 'half' },
+    (r) => `中立远程：隔空翻开全图任意 1 块未翻石板；若下方藏怪则造成 ${Math.round(3 * getRarityMeta(r).flatBonus)} 伤害且本回合不反击！`,
+    { cooldown: 2 }
+  ),
+
+  // Neutral 6 Passives
+  makePassive(
+    'np_monster_eye', 'neutral', '猎手直觉', '中立探查被动', '👁️',
+    { hook: 'reveal_hidden_mobs', baseValue: 3 },
+    (r) => {
+      const n = getRarityMeta(r).rank >= 4 ? 5 : getRarityMeta(r).rank >= 2 ? 4 : 3;
+      return `每进入新楼层，自动在棋盘上标记出 ${n} 个未翻开小怪的位置（👁️潜怪预警，可直接绕路或盲打偷袭）！`;
+    }
+  ),
+  makePassive(
+    'np_quick_cd', 'neutral', '迅捷律动', '中立战术被动', '⏱️',
+    { hook: 'kill_cd_reduce', baseValue: 1 },
+    (r) => `每次击杀怪物时，所有冷却中的主动技能冷却时间 -${getRarityMeta(r).rank >= 4 ? 2 : 1} 回合！`
+  ),
+  makePassive(
+    'np_spring_blessing', 'neutral', '泉水共鸣', '中立运营被动', '💧',
+    { hook: 'spring_boost', baseValue: 6 },
+    (r) => `饮用圣泉与进入新楼层时，额外多回复 +${Math.round(6 * getRarityMeta(r).utilityMult)} 点生命与 +1 魔力。`
+  ),
+  makePassive(
+    'np_treasure_hunter', 'neutral', '遗迹博学者', '中立运营被动', '📚',
+    { hook: 'xp_percent', baseValue: 20 },
+    (r) => `获得的所有探索经验额外提升 +${Math.round(20 * getRarityMeta(r).utilityMult)}%（加速升级三选一！）。`
+  ),
+  makePassive(
+    'np_danger_sense', 'neutral', '符文共鸣眼', '中立探查被动', '🔮',
+    { hook: 'extra_clues', baseValue: 30 },
+    (r) => `空白地板浮现怪物距离提示的概率额外提升 +${Math.min(50, Math.round(30 * getRarityMeta(r).utilityMult))}%！`
+  ),
+  makePassive(
+    'np_stone_heart', 'neutral', '坚韧之心', '中立生存被动', '🪨',
+    { hook: 'floor_vitality', baseValue: 5 },
+    (r) => `每进入新楼层，永久增加 +${Math.round(5 * getRarityMeta(r).utilityMult)} 生命上限并回复等量生命。`
+  ),
 ];
 
 export const ALL_SKILLS: Record<string, FullSkillTemplate> = Object.fromEntries(
@@ -529,8 +655,17 @@ export function getSkillTemplate(skillId: string): FullSkillTemplate {
   return ALL_SKILLS[skillId] ?? ALL_SKILLS.w_slash;
 }
 
-export function getRoleSkillPool(roleId: RoleId, kind?: SkillKind): FullSkillTemplate[] {
+/**
+ * Returns the skill pool available to a class (class-specific skills + neutral skills!).
+ */
+export function getRoleSkillPool(
+  roleId: RoleId,
+  kind?: SkillKind,
+  includeNeutral = true
+): FullSkillTemplate[] {
   return SKILL_LIST.filter(
-    (s) => s.roleId === roleId && (kind === undefined || s.kind === kind)
+    (s) =>
+      (s.roleId === roleId || (includeNeutral && s.roleId === 'neutral')) &&
+      (kind === undefined || s.kind === kind)
   );
 }

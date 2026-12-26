@@ -1954,3 +1954,78 @@ button:disabled {
   border-style: dashed;
   opacity: 0.92;
 }
+
+/* ==================== V0.6 SKILL COOLDOWNS & NEUTRAL SCOUT MARKS ==================== */
+.skill-btn.on-cooldown {
+  filter: grayscale(0.45);
+  opacity: 0.65;
+}
+
+.cd-pill {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(232, 122, 72, 0.25);
+  border: 1px solid #f4a261;
+  color: #ffd166;
+  font-size: 10.5px;
+  font-weight: 800;
+}
+
+.scout-badge {
+  position: absolute;
+  top: 3px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 1px 5px;
+  border-radius: 5px;
+  font-size: 8.5px;
+  font-weight: 900;
+  white-space: nowrap;
+  z-index: 4;
+  box-shadow: 0 2px 5px rgba(0, 0, 0, 0.7);
+}
+
+.scout-b-boss {
+  background: linear-gradient(180deg, #ffe08a, #c78b28);
+  color: #1c1206;
+}
+
+.scout-b-mob {
+  background: rgba(200, 48, 48, 0.92);
+  border: 1px solid #ff9999;
+  color: #fff;
+}
+
+.scout-b-loot {
+  background: rgba(180, 128, 32, 0.92);
+  border: 1px solid #ffe08a;
+  color: #fff8dc;
+}
+
+.scout-b-danger {
+  background: rgba(180, 56, 46, 0.85);
+  color: #ffd6d6;
+}
+
+.scout-b-safe {
+  background: rgba(46, 138, 86, 0.88);
+  color: #dcffe8;
+}
+
+.tile.scout-boss {
+  border-color: #ffd166 !important;
+  box-shadow: 0 0 14px rgba(255, 209, 102, 0.45) !important;
+}
+
+.tile.scout-monster {
+  border-color: #ff6b6b !important;
+}
+
+.tile.scout-scan_safe {
+  border-color: #67c288 !important;
+}
+
+.tile.scout-scan_danger {
+  border-color: #e8685a !important;
+}

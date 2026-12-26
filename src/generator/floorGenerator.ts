@@ -160,7 +160,7 @@ export function generateFloorGrid(
     if (isBoardConnected(pitSet)) {
       const t = claim(pos);
       t.content = 'pit';
-      t.revealed = true;
+      t.revealed = false;
       t.collected = true;
     } else {
       pitSet.delete(k);

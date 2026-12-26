@@ -1,5 +1,7 @@
 export type RoleId = 'warrior' | 'mage' | 'cleric';
 
+export type SkillRoleId = RoleId | 'neutral';
+
 export type DifficultyId = 'easy' | 'normal' | 'hard' | 'nightmare';
 
 export type GameMode = 'solo' | 'coop';
@@ -81,6 +83,7 @@ export interface SkillInstance {
   uid: string;
   skillId: string;
   rarity: RarityId;
+  currentCd?: number; // Remaining cooldown turns (0 or undefined = ready)
 }
 
 export type StatBoostKind = 'atk' | 'maxHp' | 'def' | 'maxMp';
@@ -133,6 +136,8 @@ export interface Tile {
   hasClue?: boolean;
   clueDistance?: number;
   clueTargets?: Array<{ row: number; col: number }>;
+  /** Scouting marks on covered tiles from Neutral skills (Boss radar / 3-mob sight / Treasure radar / 2x2 scan) */
+  scoutMark?: 'boss' | 'monster' | 'treasure' | 'scan_danger' | 'scan_safe';
   runeVariant: number;
 }
 

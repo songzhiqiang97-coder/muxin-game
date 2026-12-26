@@ -126,7 +126,7 @@ namespace RelicTrialTuner
             _configPath = Path.Combine(exeDir, "public", "balance-config.json");
             _config = LoadOrDefaultConfig();
 
-            Text = "遗迹试炼 · 数值修改器与实时调试工具 (V0.4 合成运营版)";
+            Text = "遗迹试炼 · 数值修改器与实时调试工具 (V0.6 冷却与中立技能版)";
             Size = new Size(790, 680);
             MinimumSize = new Size(750, 620);
             StartPosition = FormStartPosition.CenterScreen;
@@ -157,15 +157,15 @@ namespace RelicTrialTuner
                 chestsPerFloor = 2,
                 monsterAttackInterval = 1,
                 bossAttackInterval = 2,
-                monsterHpMult = 0.88,
-                monsterAtkMult = 0.86,
-                monsterDefMult = 0.95,
-                bossHpMult = 0.86,
-                bossAtkMult = 0.86,
-                bossDefMult = 0.95,
+                monsterHpMult = 0.76,
+                monsterAtkMult = 0.76,
+                monsterDefMult = 0.82,
+                bossHpMult = 0.76,
+                bossAtkMult = 0.76,
+                bossDefMult = 0.82,
                 epRewardMult = 1.0,
-                baseXpToLevel = 35,
-                xpStepPerLevel = 21,
+                baseXpToLevel = 33,
+                xpStepPerLevel = 20,
                 rarityLevelBonus = 0.72,
                 rarityFloorBonus = 1.25,
                 roleStats = new Dictionary<string, RoleStatOverride>
@@ -183,12 +183,12 @@ namespace RelicTrialTuner
                 cfg.baseMonstersPerFloor = 8;
                 cfg.monstersPerFloorStep = 0.45;
                 cfg.pitsPerFloor = 3;
-                cfg.monsterHpMult = 0.72;
-                cfg.monsterAtkMult = 0.72;
-                cfg.monsterDefMult = 0.70;
-                cfg.bossHpMult = 0.72;
-                cfg.bossAtkMult = 0.72;
-                cfg.bossDefMult = 0.70;
+                cfg.monsterHpMult = 0.64;
+                cfg.monsterAtkMult = 0.64;
+                cfg.monsterDefMult = 0.62;
+                cfg.bossHpMult = 0.64;
+                cfg.bossAtkMult = 0.64;
+                cfg.bossDefMult = 0.62;
                 cfg.epRewardMult = 1.20;
                 cfg.baseXpToLevel = 28;
             }
@@ -199,12 +199,12 @@ namespace RelicTrialTuner
                 cfg.baseMonstersPerFloor = 11;
                 cfg.monstersPerFloorStep = 0.65;
                 cfg.pitsPerFloor = 5;
-                cfg.monsterHpMult = 1.08;
-                cfg.monsterAtkMult = 1.08;
-                cfg.monsterDefMult = 1.15;
-                cfg.bossHpMult = 1.12;
-                cfg.bossAtkMult = 1.10;
-                cfg.bossDefMult = 1.15;
+                cfg.monsterHpMult = 0.92;
+                cfg.monsterAtkMult = 0.92;
+                cfg.monsterDefMult = 0.98;
+                cfg.bossHpMult = 0.94;
+                cfg.bossAtkMult = 0.92;
+                cfg.bossDefMult = 0.98;
             }
             else if (difficulty == "nightmare")
             {
@@ -213,12 +213,12 @@ namespace RelicTrialTuner
                 cfg.baseMonstersPerFloor = 12;
                 cfg.monstersPerFloorStep = 0.75;
                 cfg.pitsPerFloor = 6;
-                cfg.monsterHpMult = 1.26;
-                cfg.monsterAtkMult = 1.24;
-                cfg.monsterDefMult = 1.30;
-                cfg.bossHpMult = 1.30;
-                cfg.bossAtkMult = 1.26;
-                cfg.bossDefMult = 1.30;
+                cfg.monsterHpMult = 1.12;
+                cfg.monsterAtkMult = 1.10;
+                cfg.monsterDefMult = 1.15;
+                cfg.bossHpMult = 1.15;
+                cfg.bossAtkMult = 1.12;
+                cfg.bossDefMult = 1.15;
                 cfg.epRewardMult = 0.95;
             }
 
