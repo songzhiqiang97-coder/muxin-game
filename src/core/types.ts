@@ -122,6 +122,8 @@ export interface Tile {
   epAmount?: number;
   healAmount?: number;
   hasClue?: boolean;
+  clueDistance?: number;
+  clueTargets?: Array<{ row: number; col: number }>;
   runeVariant: number;
 }
 

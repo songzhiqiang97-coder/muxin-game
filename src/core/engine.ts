@@ -149,22 +149,45 @@ export function getReachableTileKeys(state: GameState): Set<string> {
   return reachable;
 }
 
-export function getNearestHiddenMonsterDistance(
-  state: GameState,
-  row: number,
-  col: number
-): number | null {
+/**
+ * Returns the one-time monster distance clue recorded when this blank tile was flipped.
+ * Once any of its nearest target monster tiles is revealed, the clue disappears permanently
+ * and never re-points to another monster.
+ */
+export function getActiveTileClueDistance(state: GameState, tile: Tile): number | null {
+  if (!tile.revealed || tile.content !== 'empty' || !tile.hasClue) return null;
+  if (tile.clueDistance === undefined || !tile.clueTargets || tile.clueTargets.length === 0) {
+    return null;
+  }
+  const resolved = tile.clueTargets.some((p) => state.grid[p.row]?.[p.col]?.revealed);
+  return resolved ? null : tile.clueDistance;
+}
+
+function captureOneTimeClue(state: GameState, tile: Tile): number | null {
   let minDist = Infinity;
+  let targets: Array<{ row: number; col: number }> = [];
   for (let r = 0; r < state.rows; r++) {
     for (let c = 0; c < state.cols; c++) {
       const t = state.grid[r][c];
       if (!t.revealed && t.content === 'monster' && t.monster && t.monster.hp > 0) {
-        const d = Math.abs(r - row) + Math.abs(c - col);
-        if (d < minDist) minDist = d;
+        const d = Math.abs(r - tile.row) + Math.abs(c - tile.col);
+        if (d < minDist) {
+          minDist = d;
+          targets = [{ row: r, col: c }];
+        } else if (d === minDist) {
+          targets.push({ row: r, col: c });
+        }
       }
     }
   }
-  return Number.isFinite(minDist) ? minDist : null;
+  if (!Number.isFinite(minDist) || targets.length === 0) {
+    tile.clueDistance = undefined;
+    tile.clueTargets = undefined;
+    return null;
+  }
+  tile.clueDistance = minDist;
+  tile.clueTargets = targets;
+  return minDist;
 }
 
 export function getRevealedMonsters(state: GameState): Array<{ tile: Tile; monster: MonsterEntity }> {
@@ -874,10 +897,15 @@ function damageMonster(
       addLog(state, `被动【余烬回收】回复 +2 魔力！`, 'skill');
     }
 
+    if (m.isBoss) {
+      state.exitUnlocked = true;
+      addLog(state, `🚪 本层守关 Boss 已被击败，下层石门封印已解除！`, 'system');
+    }
+
     if (m.dropsKey) {
       state.keys += 1;
       addFloat(state, tile.row, tile.col, '+1 钥匙 🔑', '#ffd166');
-      addLog(state, `首领固定掉落【神庙钥匙 ×1】（当前持有 ${state.keys} 把）！`, 'loot');
+      addLog(state, `首领固定掉落【宝箱钥匙 ×1】（当前持有 ${state.keys} 把）！`, 'loot');
     }
 
     tile.content = 'empty';
@@ -923,9 +951,9 @@ function revealTileInternal(state: GameState, tile: Tile, fromEffect = false): v
       gainXp(state, tile.epAmount);
     }
     if (tile.hasClue) {
-      const dist = getNearestHiddenMonsterDistance(state, tile.row, tile.col);
+      const dist = captureOneTimeClue(state, tile);
       if (dist !== null) {
-        addLog(state, `空白石板亮起感应符文：最近隐藏怪物距离此格 ${dist} 格！`, 'info');
+        addLog(state, `空白石板亮起感应符文：最近隐藏怪物距离此格 ${dist} 格（翻出该怪后线索消失）。`, 'info');
       }
     }
   } else if (tile.content === 'monster' && tile.monster) {
@@ -939,11 +967,11 @@ function revealTileInternal(state: GameState, tile: Tile, fromEffect = false): v
       'enemy'
     );
   } else if (tile.content === 'key') {
-    addLog(state, `发现散落的【神庙钥匙】！点击拾取（可开宝箱或开下层石门）。`, 'loot');
+    addLog(state, `发现散落的【宝箱钥匙】！点击拾取用于开启技能宝箱。`, 'loot');
   } else if (tile.content === 'exit') {
     addLog(
       state,
-      state.exitUnlocked ? `发现已开启的下层石门！` : `发现下层石门（需消耗 1 把钥匙开启）。`,
+      state.exitUnlocked ? `发现已解除封印的下层石门！点击即可前往下一层。` : `发现下层石门，需先击败本层守关 Boss 才能解除封印。`,
       'system'
     );
   } else if (tile.content === 'chest') {
@@ -1188,16 +1216,8 @@ export function clickTile(state: GameState, row: number, col: number): ActionRes
   // Case 4: Locked Skill Chest -> requires 1 Key + consumes 1 Turn -> drops a Class Skill!
   if (tile.content === 'chest' && !tile.collected) {
     if (state.keys <= 0) {
-      addLog(state, `宝箱已上锁，需要消耗 1 把【神庙钥匙】才能打开！`, 'system');
+      addLog(state, `宝箱已上锁，需要消耗 1 把钥匙才能打开！`, 'system');
       return { ok: false, sound: 'locked', message: '需要 1 把钥匙才能打开宝箱' };
-    }
-    if (state.keys === 1 && !state.exitUnlocked && countRemainingFloorKeys(state) === 0) {
-      addLog(
-        state,
-        `这是本层最后一把钥匙且下层石门未开！为防止死局，请保留这把钥匙用来开启下层石门。`,
-        'system'
-      );
-      return { ok: false, sound: 'locked', message: '本层最后一把钥匙需留给下层石门' };
     }
 
     state.keys -= 1;
@@ -1241,18 +1261,11 @@ export function clickTile(state: GameState, row: number, col: number): ActionRes
     return { ok: true, sound: 'loot' };
   }
 
-  // Case 7: Exit Portal
+  // Case 7: Exit Portal (unlocked automatically once the floor's Boss is defeated!)
   if (tile.content === 'exit') {
     if (!state.exitUnlocked) {
-      if (state.keys <= 0) {
-        addLog(state, `下层石门紧闭，请先击败本层 Boss 或寻找钥匙（需 1 把钥匙）！`, 'system');
-        return { ok: false, sound: 'locked', message: '需要 1 把钥匙开启石门' };
-      }
-      state.keys -= 1;
-      state.exitUnlocked = true;
-      addFloat(state, row, col, '石门已开启!', '#72efdd');
-      addLog(state, `消耗 1 把钥匙开启下层石门！再次点击石门即可前往下一层。`, 'system');
-      return { ok: true, sound: 'loot' };
+      addLog(state, `下层石门被本层 Boss 封印，请先击败本层守关 Boss 解除封印！`, 'system');
+      return { ok: false, sound: 'locked', message: '请先击败本层 Boss 解封石门' };
     }
     return descendNextFloor(state);
   }

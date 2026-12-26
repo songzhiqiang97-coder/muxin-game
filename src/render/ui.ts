@@ -13,9 +13,9 @@ import {
   clickTile,
   confirmSkillReplace,
   createNewRun,
+  getActiveTileClueDistance,
   getEffectiveAtk,
   getLockedTileKeys,
-  getNearestHiddenMonsterDistance,
   getReachableTileKeys,
   hasBlockingModal,
   MAX_ACTIVE_SKILLS,
@@ -497,8 +497,8 @@ export class TempleApp {
       tooltip = '点击拾取神庙钥匙（不耗回合）';
     } else if (tile.content === 'exit') {
       interactive = true;
-      inner = `<div class="tile-icon">${state.exitUnlocked ? ITEM_ICONS.exitOpen : ITEM_ICONS.exitLocked}</div><div class="tile-caption">${state.exitUnlocked ? '进下层' : '🔑开门'}</div>`;
-      tooltip = state.exitUnlocked ? '石门已开，点击进入下一层' : '需消耗 1 把钥匙开启下层石门';
+      inner = `<div class="tile-icon">${state.exitUnlocked ? ITEM_ICONS.exitOpen : ITEM_ICONS.exitLocked}</div><div class="tile-caption">${state.exitUnlocked ? '进下层' : 'Boss封印'}</div>`;
+      tooltip = state.exitUnlocked ? '本层 Boss 已击败，点击石门进入下一层' : '石门被封印：击败本层守关 Boss 后自动开启';
     } else if (tile.content === 'chest' && !tile.collected) {
       interactive = true;
       inner = `<div class="tile-icon">${ITEM_ICONS.chestLocked}</div><div class="tile-caption">🔑技能箱</div>`;
@@ -512,14 +512,11 @@ export class TempleApp {
       inner = `<div class="tile-icon">${ITEM_ICONS.monument}</div><div class="tile-caption">经验碑</div>`;
       tooltip = `点击参悟获得 ${tile.epAmount ?? 16} 探索经验`;
     } else if (tile.content === 'empty' && tile.hasClue) {
-      const dist = getNearestHiddenMonsterDistance(state, tile.row, tile.col);
+      const dist = getActiveTileClueDistance(state, tile);
       if (dist !== null) {
         const cls = dist === 1 ? 'clue-near' : dist === 2 ? 'clue-mid' : 'clue-far';
         inner = `<div class="clue-badge ${cls}"><span class="clue-num">${dist}</span><span class="clue-lbl">怪距</span></div>`;
-        tooltip = `感应符文：距离此格最近的未显露怪物（含Boss）相距 ${dist} 格！`;
-      } else {
-        inner = `<div class="clue-clear">✦</div>`;
-        tooltip = '感应符文：本层所有隐藏怪物均已显露或清除';
+        tooltip = `一次性感应符文：指向的最近隐藏怪物相距 ${dist} 格（翻出该怪后线索自动消失）`;
       }
     }
 
@@ -798,7 +795,7 @@ export class TempleApp {
             <span class="pill" style="color:${diffMeta.color};border-color:${diffMeta.color}">${diffMeta.name}</span>
             <button id="copySeedBtn" class="seed-chip" title="点击复制本局种子码">种子: ${state.seed} 📋</button>
             <span class="key-pill ${state.keys > 0 ? 'has-key' : ''}">🔑 钥匙 ×${state.keys}</span>
-            ${state.exitUnlocked ? `<span class="key-pill has-key">🚪 石门已开</span>` : ''}
+            <span class="key-pill ${state.exitUnlocked ? 'has-key' : ''}">${state.exitUnlocked ? '🚪 Boss已破 · 石门开启' : '🔒 石门待破Boss'}</span>
             ${isTunerConnected() ? `<span class="tuner-pill">🔧 修改器已连</span>` : ''}
           </div>
           <div class="topbar-right">
@@ -881,8 +878,8 @@ export class TempleApp {
             </div>
             <div class="log-list">${logsHtml}</div>
             <div class="legend-box">
-              <div><strong>🧭 空白格数字</strong>：距此格最近未显露怪物（含Boss）的格数。</div>
-              <div><strong>🔑 宝箱/石门</strong>：每层 Boss 掉 1 钥匙；开技能箱（耗1钥匙+1回合）必掉本职业技能！</div>
+              <div><strong>🧭 空白格数字</strong>：一次性感应最近未显露怪物的格数，该怪被翻出后数字即消失。</div>
+              <div><strong>👑 通关规则</strong>：击败本层 Boss 自动解封下层石门并掉落钥匙；钥匙用于开启技能宝箱！</div>
             </div>
           </aside>
         </div>
