@@ -1,10 +1,11 @@
-import type { GameState, RoleId, SpecId } from '../core/types';
+import { STATE_VERSION } from '../core/engine';
+import type { GameState, RoleId } from '../core/types';
 
 export interface SoloRoleProgress {
   roleId: RoleId;
   bestFloor: number;
+  bestLevel: number;
   totalRuns: number;
-  lastSpecId?: SpecId;
   activeRun: GameState | null;
 }
 
@@ -22,19 +23,14 @@ export interface SaveStore {
   saveSoloProgress(roleId: RoleId, mapId: string, progress: SoloRoleProgress): void;
   clearSoloActiveRun(roleId: RoleId, mapId: string): void;
 
-  // Strictly isolated namespace for 3-player co-op saves (reserved for M3)
   listCoopSlots(): CoopSlotProgress[];
   saveCoopSlot(slot: CoopSlotProgress): void;
   deleteCoopSlot(slotId: string): void;
 }
 
-const SOLO_PREFIX = 'muxin_game::v1::solo::';
-const COOP_PREFIX = 'muxin_game::v1::coop::slots';
+const SOLO_PREFIX = 'muxin_game::v3::solo::';
+const COOP_PREFIX = 'muxin_game::v3::coop::slots';
 
-/**
- * Web LocalStorage implementation of SaveStore.
- * Later when packaging into .exe (Tauri), swap only this class for a local FileSystemSaveStore.
- */
 export class LocalStorageSaveStore implements SaveStore {
   private soloKey(roleId: RoleId, mapId: string): string {
     return `${SOLO_PREFIX}${roleId}::${mapId}`;
@@ -44,18 +40,22 @@ export class LocalStorageSaveStore implements SaveStore {
     try {
       const raw = window.localStorage.getItem(this.soloKey(roleId, mapId));
       if (!raw) {
-        return { roleId, bestFloor: 0, totalRuns: 0, activeRun: null };
+        return { roleId, bestFloor: 0, bestLevel: 1, totalRuns: 0, activeRun: null };
       }
       const parsed = JSON.parse(raw) as SoloRoleProgress;
+      const validRun =
+        parsed.activeRun && parsed.activeRun.version === STATE_VERSION
+          ? parsed.activeRun
+          : null;
       return {
         roleId,
         bestFloor: typeof parsed.bestFloor === 'number' ? parsed.bestFloor : 0,
+        bestLevel: typeof parsed.bestLevel === 'number' ? parsed.bestLevel : 1,
         totalRuns: typeof parsed.totalRuns === 'number' ? parsed.totalRuns : 0,
-        lastSpecId: parsed.lastSpecId,
-        activeRun: parsed.activeRun ?? null,
+        activeRun: validRun,
       };
     } catch {
-      return { roleId, bestFloor: 0, totalRuns: 0, activeRun: null };
+      return { roleId, bestFloor: 0, bestLevel: 1, totalRuns: 0, activeRun: null };
     }
   }
 
@@ -69,7 +69,7 @@ export class LocalStorageSaveStore implements SaveStore {
       };
       window.localStorage.setItem(this.soloKey(roleId, mapId), JSON.stringify(sanitized));
     } catch {
-      // Ignore storage quota errors in restricted environments
+      // Ignore storage quota errors
     }
   }
 
