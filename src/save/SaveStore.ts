@@ -1,11 +1,11 @@
 import { STATE_VERSION } from '../core/engine';
-import type { GameState, RoleId, SpecId } from '../core/types';
+import type { GameState, RoleId } from '../core/types';
 
 export interface SoloRoleProgress {
   roleId: RoleId;
   bestFloor: number;
+  bestLevel: number;
   totalRuns: number;
-  lastSpecId?: SpecId;
   activeRun: GameState | null;
 }
 
@@ -28,8 +28,8 @@ export interface SaveStore {
   deleteCoopSlot(slotId: string): void;
 }
 
-const SOLO_PREFIX = 'muxin_game::v2::solo::';
-const COOP_PREFIX = 'muxin_game::v2::coop::slots';
+const SOLO_PREFIX = 'muxin_game::v3::solo::';
+const COOP_PREFIX = 'muxin_game::v3::coop::slots';
 
 export class LocalStorageSaveStore implements SaveStore {
   private soloKey(roleId: RoleId, mapId: string): string {
@@ -40,7 +40,7 @@ export class LocalStorageSaveStore implements SaveStore {
     try {
       const raw = window.localStorage.getItem(this.soloKey(roleId, mapId));
       if (!raw) {
-        return { roleId, bestFloor: 0, totalRuns: 0, activeRun: null };
+        return { roleId, bestFloor: 0, bestLevel: 1, totalRuns: 0, activeRun: null };
       }
       const parsed = JSON.parse(raw) as SoloRoleProgress;
       const validRun =
@@ -50,12 +50,12 @@ export class LocalStorageSaveStore implements SaveStore {
       return {
         roleId,
         bestFloor: typeof parsed.bestFloor === 'number' ? parsed.bestFloor : 0,
+        bestLevel: typeof parsed.bestLevel === 'number' ? parsed.bestLevel : 1,
         totalRuns: typeof parsed.totalRuns === 'number' ? parsed.totalRuns : 0,
-        lastSpecId: parsed.lastSpecId,
         activeRun: validRun,
       };
     } catch {
-      return { roleId, bestFloor: 0, totalRuns: 0, activeRun: null };
+      return { roleId, bestFloor: 0, bestLevel: 1, totalRuns: 0, activeRun: null };
     }
   }
 

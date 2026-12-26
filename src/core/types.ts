@@ -1,16 +1,14 @@
 export type RoleId = 'warrior' | 'mage' | 'cleric';
 
-export type SpecId =
-  | 'warrior_shield'
-  | 'warrior_fury'
-  | 'mage_ice'
-  | 'mage_fire'
-  | 'cleric_heal'
-  | 'cleric_poison';
-
 export type DifficultyId = 'easy' | 'normal' | 'hard' | 'nightmare';
 
 export type GameMode = 'solo' | 'coop';
+
+export type RarityId = 'white' | 'green' | 'blue' | 'purple' | 'yellow' | 'red';
+
+export type SkillKind = 'active' | 'passive';
+
+export type SkillTargetType = 'none' | 'monster' | 'any_tile';
 
 export type TileContentType =
   | 'empty'
@@ -60,22 +58,58 @@ export interface MonsterEntity {
   status: MonsterStatus;
 }
 
-export type ItemCategory = 'spell' | 'fruit';
-
-export interface ItemDef {
+export interface SkillTemplate {
   id: string;
+  roleId: RoleId;
+  kind: SkillKind;
   name: string;
-  category: ItemCategory;
+  tag: string; // e.g., 剑术 / 盾甲 / 猛攻 / 冰系 / 火系 / 医疗 / 毒系
   icon: string;
-  mpCost: number;
-  targetType: 'none' | 'monster' | 'any_tile';
-  description: string;
-  accentColor: string;
+  cost: number; // MP cost for active skills; 0 for passive
+  targetType: SkillTargetType;
+  endsTurn: boolean;
+  isStarter?: boolean;
+  minRarity?: RarityId;
+  description(level: number, rarity: RarityId): string;
 }
 
-export interface InventoryItem {
-  uid: string;
-  itemId: string;
+export interface EquippedSkill {
+  skillId: string;
+  rarity: RarityId;
+  level: number;
+}
+
+export type StatBoostKind = 'atk' | 'maxHp' | 'def' | 'maxMp' | 'hybrid';
+
+export interface LevelUpChoice {
+  choiceId: string;
+  kind: 'new_active' | 'new_passive' | 'upgrade_skill' | 'stat_boost';
+  rarity: RarityId;
+  title: string;
+  subtitle: string;
+  description: string;
+  icon: string;
+  // Payload fields
+  skillId?: string;
+  upgradeSlotKind?: SkillKind;
+  upgradeSlotIndex?: number;
+  levelGain?: number;
+  statKind?: StatBoostKind;
+  statAmount?: number;
+}
+
+export interface PendingChestSkill {
+  skillId: string;
+  rarity: RarityId;
+  existingSlotIndex: number | null; // If player already owns this skill, allow fusing/upgrading it!
+  kind: SkillKind;
+}
+
+export interface PendingSkillReplace {
+  source: 'levelup' | 'chest';
+  kind: SkillKind;
+  skillId: string;
+  rarity: RarityId;
 }
 
 export interface Tile {
@@ -87,39 +121,11 @@ export interface Tile {
   monster?: MonsterEntity;
   epAmount?: number;
   healAmount?: number;
-  hasClue?: boolean; // Empty tile has monster-distance clue rune
+  hasClue?: boolean;
   runeVariant: number;
 }
 
-export type SkillTargetType = 'none' | 'monster' | 'any_tile';
-
-export interface SkillDef {
-  id: string;
-  name: string;
-  cost: number;
-  targetType: SkillTargetType;
-  endsTurn: boolean;
-  description: string;
-  icon: string;
-}
-
-export interface SpecDef {
-  id: SpecId;
-  roleId: RoleId;
-  roleName: string;
-  name: string;
-  subtitle: string;
-  accentColor: string;
-  baseHp: number;
-  baseAtk: number;
-  baseDef: number;
-  baseMaxMp: number;
-  passiveName: string;
-  passiveDesc: string;
-  skills: [SkillDef, SkillDef];
-}
-
-export interface SpecStatOverride {
+export interface RoleStatOverride {
   baseHp: number;
   baseAtk: number;
   baseDef: number;
@@ -133,20 +139,25 @@ export interface BalanceConfig {
   soloBoardSize: number;
   coopBoardSize: number;
   bossMinDistance: number;
-  emptyClueChance: number; // 0..1
+  emptyClueChance: number;
   baseMonstersPerFloor: number;
   monstersPerFloorStep: number;
   chestsPerFloor: number;
   extraKeysPerFloor: number;
   startingKeys: number;
-  monsterAttackInterval: number; // Default 1 (attacks every turn!)
-  bossAttackInterval: number;    // Default 2
+  monsterAttackInterval: number;
+  bossAttackInterval: number;
   monsterHpMult: number;
   monsterAtkMult: number;
   bossHpMult: number;
   bossAtkMult: number;
   epRewardMult: number;
-  specStats: Record<SpecId, SpecStatOverride>;
+  // V3 Leveling & Rarity Luck parameters
+  baseXpToLevel: number;
+  xpStepPerLevel: number;
+  rarityLevelBonus: number;
+  rarityFloorBonus: number;
+  roleStats: Record<RoleId, RoleStatOverride>;
 }
 
 export interface LiveCheatCommand {
@@ -160,13 +171,16 @@ export interface LiveCheatCommand {
     | 'kill_all_monsters'
     | 'reveal_all'
     | 'jump_floor'
-    | 'grant_random_items';
+    | 'force_level_up'
+    | 'grant_skill_chest';
   value?: number;
 }
 
 export interface PlayerState {
   roleId: RoleId;
-  specId: SpecId;
+  level: number;
+  xp: number;
+  xpToNext: number;
   hp: number;
   maxHp: number;
   shield: number;
@@ -174,18 +188,16 @@ export interface PlayerState {
   def: number;
   mp: number;
   maxMp: number;
-  ep: number;
-  mastery: number;
-  inventory: InventoryItem[];
+  activeSkills: EquippedSkill[];  // Max 4 (Q / W / E / R)
+  passiveSkills: EquippedSkill[]; // Max 4
+  // Temporary combat buffs
   guardTurns: number;
   furyBuffTurns: number;
+  furyAtkBonus: number;
   sanctuaryTurns: number;
-  upgrades: {
-    atk: number;
-    hp: number;
-    def: number;
-    mastery: number;
-  };
+  iceBarrierTurns: number;
+  nextSpellBonus: number;
+  immortalShieldReady: boolean;
 }
 
 export interface CombatLogEntry {
@@ -221,6 +233,12 @@ export interface GameState {
   status: 'playing' | 'gameover' | 'victory';
   player: PlayerState;
   grid: Tile[][];
+  // Pending interactive modals
+  pendingLevelUps: number;
+  pendingLevelChoices: LevelUpChoice[] | null;
+  pendingLevelIsMilestone: boolean; // true on every 5th level (Lv.5, 10, 15...)
+  pendingChestSkill: PendingChestSkill | null;
+  pendingSkillReplace: PendingSkillReplace | null;
   logs: CombatLogEntry[];
   nextLogId: number;
   monstersDefeated: number;
@@ -228,5 +246,3 @@ export interface GameState {
   chestsOpened: number;
   recentEvents: FloatingEvent[];
 }
-
-export type UpgradeKey = 'atk' | 'hp' | 'def' | 'mastery';

@@ -1,4 +1,4 @@
-import type { BalanceConfig, DifficultyId, LiveCheatCommand, SpecId, SpecStatOverride } from './types';
+import type { BalanceConfig, DifficultyId, LiveCheatCommand, RoleId, RoleStatOverride } from './types';
 
 export interface DifficultyPresetMeta {
   id: DifficultyId;
@@ -13,55 +13,49 @@ export const DIFFICULTY_META: DifficultyPresetMeta[] = [
     id: 'easy',
     name: '轻松探索',
     badge: '新手推荐',
-    description: '怪物偏少且伤害温和，开局附赠 1 把钥匙，空白地板提示概率高（65%）。',
+    description: '怪少血低、开局送 1 把钥匙，升级快且空白格 65% 显示怪距线索。',
     color: '#67c288',
   },
   {
     id: 'normal',
     name: '标准试炼',
     badge: '默认平衡',
-    description: '10 层 7×7 标准 20 分钟节奏，小怪每回合攻击，空白格 50% 概率显示最近怪距离。',
+    description: '10 层 7×7 标准 20 分钟节奏，小怪每回合攻击，空白格 50% 显示怪距线索。',
     color: '#f5c973',
   },
   {
     id: 'hard',
     name: '遗迹挑战',
     badge: '进阶策略',
-    description: '怪物数量与攻击明显上升，极度考验优先清怪、钥匙分配与道具时机。',
+    description: '怪物数量与攻击明显上升，极度考验技能构筑搭配、优先清怪与钥匙分配。',
     color: '#e87a48',
   },
   {
     id: 'nightmare',
     name: '古神噩梦',
     badge: '硬核测试',
-    description: '高血高攻强压，钥匙稀缺，空白格线索缩减至 35%，步步惊心。',
+    description: '高血高攻强压，空白格线索缩减至 35%，需要极品红/黄技能构筑通关。',
     color: '#e04f5f',
   },
 ];
 
-export const DEFAULT_SPEC_STATS: Record<SpecId, SpecStatOverride> = {
-  warrior_shield: { baseHp: 90, baseAtk: 7, baseDef: 3, baseMaxMp: 7 },
-  warrior_fury: { baseHp: 62, baseAtk: 11, baseDef: 1, baseMaxMp: 7 },
-  mage_ice: { baseHp: 70, baseAtk: 7, baseDef: 1, baseMaxMp: 9 },
-  mage_fire: { baseHp: 64, baseAtk: 10, baseDef: 1, baseMaxMp: 9 },
-  cleric_heal: { baseHp: 76, baseAtk: 7, baseDef: 2, baseMaxMp: 8 },
-  cleric_poison: { baseHp: 68, baseAtk: 7, baseDef: 1, baseMaxMp: 8 },
+export const DEFAULT_ROLE_STATS: Record<RoleId, RoleStatOverride> = {
+  warrior: { baseHp: 82, baseAtk: 8, baseDef: 2, baseMaxMp: 7 },
+  mage: { baseHp: 68, baseAtk: 7, baseDef: 1, baseMaxMp: 9 },
+  cleric: { baseHp: 74, baseAtk: 7, baseDef: 2, baseMaxMp: 8 },
 };
 
-function cloneSpecStats(src: Record<SpecId, SpecStatOverride>): Record<SpecId, SpecStatOverride> {
+function cloneRoleStats(src: Record<RoleId, RoleStatOverride>): Record<RoleId, RoleStatOverride> {
   return {
-    warrior_shield: { ...src.warrior_shield },
-    warrior_fury: { ...src.warrior_fury },
-    mage_ice: { ...src.mage_ice },
-    mage_fire: { ...src.mage_fire },
-    cleric_heal: { ...src.cleric_heal },
-    cleric_poison: { ...src.cleric_poison },
+    warrior: { ...src.warrior },
+    mage: { ...src.mage },
+    cleric: { ...src.cleric },
   };
 }
 
 export function getDifficultyPreset(difficulty: DifficultyId): BalanceConfig {
   const base: BalanceConfig = {
-    version: 2,
+    version: 3,
     difficulty: 'normal',
     maxFloors: 10,
     soloBoardSize: 7,
@@ -80,7 +74,11 @@ export function getDifficultyPreset(difficulty: DifficultyId): BalanceConfig {
     bossHpMult: 1.0,
     bossAtkMult: 1.0,
     epRewardMult: 1.0,
-    specStats: cloneSpecStats(DEFAULT_SPEC_STATS),
+    baseXpToLevel: 30,
+    xpStepPerLevel: 16,
+    rarityLevelBonus: 1.15,
+    rarityFloorBonus: 1.65,
+    roleStats: cloneRoleStats(DEFAULT_ROLE_STATS),
   };
 
   if (difficulty === 'easy') {
@@ -98,6 +96,8 @@ export function getDifficultyPreset(difficulty: DifficultyId): BalanceConfig {
       bossHpMult: 0.82,
       bossAtkMult: 0.8,
       epRewardMult: 1.25,
+      baseXpToLevel: 26,
+      rarityFloorBonus: 1.9,
     };
   }
 
@@ -133,7 +133,7 @@ export function getDifficultyPreset(difficulty: DifficultyId): BalanceConfig {
       monsterAtkMult: 1.45,
       bossHpMult: 1.6,
       bossAtkMult: 1.5,
-      epRewardMult: 0.9,
+      epRewardMult: 0.95,
     };
   }
 
@@ -153,9 +153,9 @@ export function setActiveBalanceConfig(cfg: BalanceConfig): void {
   activeConfig = {
     ...getDifficultyPreset(cfg.difficulty ?? 'normal'),
     ...cfg,
-    specStats: {
-      ...cloneSpecStats(DEFAULT_SPEC_STATS),
-      ...(cfg.specStats ?? {}),
+    roleStats: {
+      ...cloneRoleStats(DEFAULT_ROLE_STATS),
+      ...(cfg.roleStats ?? {}),
     },
   };
 }
@@ -169,11 +169,11 @@ export async function loadStaticBalanceConfig(): Promise<void> {
     const res = await fetch('./balance-config.json', { cache: 'no-store' });
     if (!res.ok) return;
     const data = (await res.json()) as Partial<BalanceConfig>;
-    if (data && typeof data.maxFloors === 'number') {
+    if (data && data.version === 3 && typeof data.maxFloors === 'number') {
       setActiveBalanceConfig(data as BalanceConfig);
     }
   } catch {
-    // Fallback to built-in presets silently
+    // Fallback silently
   }
 }
 
@@ -185,9 +185,6 @@ export interface TunerSyncPayload {
 
 const TUNER_URL = 'http://127.0.0.1:5174/sync';
 
-/**
- * Starts silent background polling to the standalone Windows .exe tuner (if running).
- */
 export function startTunerBridge(
   onConfigUpdate: (cfg: BalanceConfig) => void,
   onCheatCommand: (cmd: LiveCheatCommand) => void,
@@ -219,7 +216,7 @@ export function startTunerBridge(
         onConnectionChange(true);
       }
 
-      if (payload.config && payload.revision !== lastTunerRevision) {
+      if (payload.config && payload.config.version === 3 && payload.revision !== lastTunerRevision) {
         lastTunerRevision = payload.revision;
         setActiveBalanceConfig(payload.config);
         onConfigUpdate(activeConfig);
@@ -239,14 +236,12 @@ export function startTunerBridge(
   };
 
   if (!isLocalHost) {
-    // On public web URL, check once silently; user can still test locally with the .exe
     void poll();
     return;
   }
 
   void poll();
   window.setInterval(() => {
-    // Slow down polling gently when tuner is closed, fast 1.2s sync when connected
     if (!tunerConnected && failCount > 3 && failCount % 3 !== 0) {
       failCount++;
       return;
