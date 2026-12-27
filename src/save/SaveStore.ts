@@ -1,3 +1,4 @@
+import { COOP_STATE_VERSION, type CoopGameState } from '../coop/coopTypes';
 import { STATE_VERSION } from '../core/engine';
 import type { GameState, RoleId } from '../core/types';
 
@@ -13,9 +14,11 @@ export interface CoopSlotProgress {
   slotId: string;
   slotName: string;
   mapId: string;
+  playerCount: number;
+  partySummary: string;
   bestFloor: number;
   updatedAt: string;
-  activeRun: GameState | null;
+  activeRun: CoopGameState | null;
 }
 
 export interface SaveStore {
@@ -83,7 +86,12 @@ export class LocalStorageSaveStore implements SaveStore {
       const raw = window.localStorage.getItem(COOP_PREFIX);
       if (!raw) return [];
       const parsed = JSON.parse(raw);
-      return Array.isArray(parsed) ? (parsed as CoopSlotProgress[]) : [];
+      if (!Array.isArray(parsed)) return [];
+      return (parsed as CoopSlotProgress[]).map((s) => ({
+        ...s,
+        activeRun:
+          s.activeRun && s.activeRun.version === COOP_STATE_VERSION ? s.activeRun : null,
+      }));
     } catch {
       return [];
     }
@@ -91,9 +99,13 @@ export class LocalStorageSaveStore implements SaveStore {
 
   saveCoopSlot(slot: CoopSlotProgress): void {
     try {
-      const slots = this.listCoopSlots().filter((s) => s.slotId !== slot.slotId);
-      slots.unshift(slot);
-      window.localStorage.setItem(COOP_PREFIX, JSON.stringify(slots));
+      const sanitized: CoopSlotProgress = {
+        ...slot,
+        activeRun: slot.activeRun ? { ...slot.activeRun, recentEvents: [] } : null,
+      };
+      const slots = this.listCoopSlots().filter((s) => s.slotId !== sanitized.slotId);
+      slots.unshift(sanitized);
+      window.localStorage.setItem(COOP_PREFIX, JSON.stringify(slots.slice(0, 8)));
     } catch {
       // Ignore storage errors
     }

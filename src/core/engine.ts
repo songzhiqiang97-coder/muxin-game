@@ -320,6 +320,27 @@ export function countAliveMonstersOnFloor(state: GameState): number {
   return count;
 }
 
+export function getRemainingMonsterStats(state: {
+  rows: number;
+  cols: number;
+  grid: Tile[][];
+}): { totalAlive: number; revealedAlive: number; bossAlive: boolean } {
+  let totalAlive = 0;
+  let revealedAlive = 0;
+  let bossAlive = false;
+  for (let r = 0; r < state.rows; r++) {
+    for (let c = 0; c < state.cols; c++) {
+      const t = state.grid[r][c];
+      if (t.content === 'monster' && t.monster && t.monster.hp > 0) {
+        totalAlive++;
+        if (t.revealed) revealedAlive++;
+        if (t.monster.isBoss) bossAlive = true;
+      }
+    }
+  }
+  return { totalAlive, revealedAlive, bossAlive };
+}
+
 function revealAllRemainingAfterClear(state: GameState): void {
   let revealedAny = 0;
   for (let r = 0; r < state.rows; r++) {

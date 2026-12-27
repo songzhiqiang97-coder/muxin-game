@@ -210,7 +210,7 @@ function defaultCooldownFor(
   if (active.mode === 'scout_boss' || active.immortal) return 4;
   if (active.mode === 'scout_treasure' || active.mode === 'smoke_bomb' || active.mode === 'recharge') return 3;
   if (active.mode === 'scan_2x2' || active.mode === 'safe_pickaxe') return 2;
-  if (isStarter) return active.mode === 'self_buff' ? 2 : 1;
+  if (isStarter) return 1;
   if (minRarity === 'purple') return 4;
   if (active.mode === 'aoe_dmg' || active.mode === 'cross_blast' || cost >= 4) return 3;
   return 2;

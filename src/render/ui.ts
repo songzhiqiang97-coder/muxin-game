@@ -1,4 +1,13 @@
 import {
+  createCoopRun,
+  dispatchCoopAction,
+  getActiveHero,
+  getHeroById,
+  hasHeroBlockingModal,
+} from '../coop/coopEngine';
+import type { CoopAction, CoopGameState, CoopRoomState } from '../coop/coopTypes';
+import { buildInviteUrl, CoopNetSession, readRoomCodeFromUrl } from '../coop/net';
+import {
   DIFFICULTY_META,
   getActiveBalanceConfig,
   getDifficultyPreset,
@@ -21,6 +30,7 @@ import {
   getLockedTileKeys,
   getMeleeReachableMonsterKeys,
   getReachableTileKeys,
+  getRemainingMonsterStats,
   hasBlockingModal,
   MAX_ACTIVE_SKILLS,
   MAX_PASSIVE_SKILLS,
@@ -39,11 +49,16 @@ import { ALL_MAPS, getMapTheme } from '../maps';
 import { getRoleBaseStats, getRoleMeta, getSkillTemplate, ROLES } from '../roles/skills';
 import { saveStore } from '../save/SaveStore';
 import { soundEngine } from './audio';
+import {
+  renderCoopGameScreen,
+  renderCoopLobbyPanel,
+  type HotseatSlotConfig,
+} from './coopView';
 import { getMonsterIconSvg, getRoleIconSvg, getRuneSvg, ITEM_ICONS } from './icons';
 
 export class TempleApp {
   private root: HTMLElement;
-  private screen: 'lobby' | 'game' = 'lobby';
+  private screen: 'lobby' | 'game' | 'coop_game' = 'lobby';
   private lobbyMode: 'solo' | 'coop' = 'solo';
   private selectedMapId = 'base_temple';
   private selectedDifficulty: DifficultyId = 'normal';
@@ -56,12 +71,76 @@ export class TempleApp {
   private selectedSynthUids: Set<string> = new Set();
   private swappingBagUid: string | null = null;
 
+  // Multiplayer (2~3P Online WebRTC P2P + Local Hot-Seat) state
+  private coopSubMode: 'online' | 'hotseat' = 'online';
+  private coopMyName = '冒险者';
+  private coopMyRole: RoleId = 'warrior';
+  private coopJoinCode = '';
+  private coopNetStatus: 'idle' | 'connecting' | 'connected' | 'error' = 'idle';
+  private coopNetMessage = '';
+  private coopRoom: CoopRoomState | null = null;
+  private coopLocalPlayerId = 'p1';
+  private coopIsOnline = false;
+  private coopViewPlayerId = 'p1';
+  private coopState: CoopGameState | null = null;
+  private coopHotseatCount: 2 | 3 = 2;
+  private coopHotseatSlots: HotseatSlotConfig[] = [
+    { playerId: 'p1', name: '玩家1', roleId: 'warrior' },
+    { playerId: 'p2', name: '玩家2', roleId: 'mage' },
+    { playerId: 'p3', name: '玩家3', roleId: 'cleric' },
+  ];
+  private coopNet: CoopNetSession;
+
   private toastText = '';
   private toastTimer: number | null = null;
 
   constructor(root: HTMLElement) {
     this.root = root;
     this.selectedDifficulty = getActiveBalanceConfig().difficulty;
+
+    // Auto-open Multiplayer Lobby when opened via a friend's ?room=XXXXX invite URL!
+    const urlRoom = readRoomCodeFromUrl();
+    if (urlRoom) {
+      this.lobbyMode = 'coop';
+      this.coopSubMode = 'online';
+      this.coopJoinCode = urlRoom;
+      this.coopNetMessage = `检测到好友房间邀请码：${urlRoom}，填好昵称选好职业后点击“加入房间”即可联机！`;
+    }
+
+    this.coopNet = new CoopNetSession({
+      onStatus: (status, message) => {
+        this.coopNetStatus = status;
+        this.coopNetMessage = message;
+        this.render();
+      },
+      onRoomSync: (room, localPlayerId) => {
+        this.coopRoom = room;
+        this.coopLocalPlayerId = localPlayerId;
+        this.selectedDifficulty = room.difficulty;
+        this.selectedMapId = room.mapId;
+        this.render();
+      },
+      onGameSync: (game, sound, toast) => {
+        this.coopState = game;
+        this.coopIsOnline = true;
+        this.screen = 'coop_game';
+        if (sound) soundEngine.play(sound as Parameters<typeof soundEngine.play>[0]);
+        if (toast) this.showToast(toast);
+        this.render();
+      },
+      onHostAction: (actorPlayerId, action) => {
+        this.executeHostCoopAction(actorPlayerId, action);
+      },
+      onReturnLobby: () => {
+        this.coopState = null;
+        this.armedSlotIndex = null;
+        this.bagOpen = false;
+        this.screen = 'lobby';
+        this.lobbyMode = 'coop';
+        this.render();
+      },
+    });
+
     this.bindKeyboardHotkeys();
     this.render();
 
@@ -79,7 +158,7 @@ export class TempleApp {
           this.showToast(`修改器指令已生效：${cmd.action}`);
           this.render();
         } else {
-          this.showToast('请先进入一局游戏再使用战局修改指令');
+          this.showToast('请先进入一局单人游戏再使用战局修改指令');
           this.render();
         }
       },
@@ -91,11 +170,42 @@ export class TempleApp {
 
   private bindKeyboardHotkeys(): void {
     window.addEventListener('keydown', (e) => {
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement) return;
+      const key = e.key.toUpperCase();
+
+      if (this.screen === 'coop_game' && this.coopState) {
+        const hero = this.getControlledCoopHero();
+        if (!hero || hasHeroBlockingModal(hero)) return;
+        if (key === 'ESCAPE') {
+          if (this.armedSlotIndex !== null) {
+            this.armedSlotIndex = null;
+            this.render();
+          } else if (this.bagOpen) {
+            this.bagOpen = false;
+            this.swappingBagUid = null;
+            this.render();
+          }
+          return;
+        }
+        if (key === 'B') {
+          e.preventDefault();
+          this.bagOpen = !this.bagOpen;
+          this.swappingBagUid = null;
+          this.render();
+          return;
+        }
+        if (this.bagOpen) return;
+        const idx = ACTIVE_HOTKEYS.indexOf(key as (typeof ACTIVE_HOTKEYS)[number]);
+        if (idx >= 0 && idx < hero.activeSkills.length) {
+          e.preventDefault();
+          this.handleCoopActiveSkillClick(idx);
+        }
+        return;
+      }
+
       if (this.screen !== 'game' || !this.gameState) return;
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
       if (hasBlockingModal(this.gameState)) return;
 
-      const key = e.key.toUpperCase();
       if (key === 'ESCAPE') {
         if (this.armedSlotIndex !== null) {
           this.armedSlotIndex = null;
@@ -124,6 +234,91 @@ export class TempleApp {
         this.handleActiveSkillClick(idx);
       }
     });
+  }
+
+  private getControlledCoopHero() {
+    if (!this.coopState) return null;
+    if (this.coopIsOnline) {
+      return getHeroById(this.coopState, this.coopLocalPlayerId) ?? getActiveHero(this.coopState);
+    }
+    return getHeroById(this.coopState, this.coopViewPlayerId) ?? getActiveHero(this.coopState);
+  }
+
+  private persistCoopState(state: CoopGameState): void {
+    const partySummary = state.players.map((p) => `${p.name}(${getRoleMeta(p.roleId).name})`).join('+');
+    saveStore.saveCoopSlot({
+      slotId: state.slotId,
+      slotName: `${this.coopIsOnline && this.coopRoom ? `房间 ${this.coopRoom.roomCode}` : '本地联机'} · ${state.seed}`,
+      mapId: state.mapId,
+      playerCount: state.players.length,
+      partySummary,
+      bestFloor: state.floor,
+      updatedAt: new Date().toLocaleString(),
+      activeRun: state.status === 'playing' ? state : null,
+    });
+  }
+
+  private executeHostCoopAction(actorPlayerId: string, action: CoopAction): void {
+    if (!this.coopState) return;
+    const res = dispatchCoopAction(this.coopState, actorPlayerId, action);
+    if (!res.ok) {
+      if (actorPlayerId === this.coopLocalPlayerId || !this.coopIsOnline) {
+        if (res.sound) soundEngine.play(res.sound);
+        if (res.message) this.showToast(res.message);
+        this.render();
+      }
+      return;
+    }
+
+    if (!this.coopIsOnline) {
+      // In local hot-seat mode, automatically switch control to whoever's turn is next!
+      const nextHero = getActiveHero(this.coopState);
+      this.coopViewPlayerId = nextHero.playerId;
+      this.persistCoopState(this.coopState);
+      if (res.sound) soundEngine.play(res.sound);
+      this.render();
+    } else {
+      this.persistCoopState(this.coopState);
+      this.coopNet.broadcastGame(this.coopState, res.sound);
+    }
+  }
+
+  private sendCoopAction(actorPlayerId: string, action: CoopAction): void {
+    if (!this.coopState) return;
+    if (this.coopIsOnline) {
+      this.coopNet.sendAction(action);
+    } else {
+      this.executeHostCoopAction(actorPlayerId, action);
+    }
+  }
+
+  private handleCoopActiveSkillClick(slotIndex: number): void {
+    if (!this.coopState) return;
+    const hero = this.getControlledCoopHero();
+    if (!hero || hasHeroBlockingModal(hero)) return;
+    const eq = hero.activeSkills[slotIndex];
+    if (!eq) return;
+    const tpl = getSkillTemplate(eq.skillId);
+
+    if ((eq.currentCd ?? 0) > 0) {
+      soundEngine.play('error');
+      this.showToast(`【${tpl.name}】冷却中（还剩 ${eq.currentCd} 回合）`);
+      this.render();
+      return;
+    }
+    if (hero.mp < tpl.cost) {
+      soundEngine.play('error');
+      this.showToast(`释放【${tpl.name}】需要 ${tpl.cost} 点魔力`);
+      this.render();
+      return;
+    }
+    if (tpl.targetType === 'none') {
+      this.armedSlotIndex = null;
+      this.sendCoopAction(hero.playerId, { type: 'cast_skill', slotIndex });
+      return;
+    }
+    this.armedSlotIndex = this.armedSlotIndex === slotIndex ? null : slotIndex;
+    this.render();
   }
 
   private showToast(text: string): void {
@@ -259,7 +454,9 @@ export class TempleApp {
   }
 
   private render(): void {
-    if (this.screen === 'lobby' || !this.gameState) {
+    if (this.screen === 'coop_game' && this.coopState) {
+      this.renderCoopGame(this.coopState);
+    } else if (this.screen === 'lobby' || !this.gameState) {
       this.renderLobby();
     } else {
       this.renderGame(this.gameState);
@@ -363,24 +560,33 @@ export class TempleApp {
           </div>
         </div>
       `
-        : `
-        <div class="panel coop-placeholder">
-          <h3>三人联机合作模式（M3 阶段接入）</h3>
-          <p>联机模式将启用更大的 <strong>${cfg.coopBoardSize}×${cfg.coopBoardSize}</strong> 神庙棋盘，谁打开宝箱就随机掉落对应角色的专属技能，三人自由构筑与三合一合成配合闯关！</p>
-          <p>底层 <code>src/save/SaveStore.ts</code> 已隔离联机存档槽（当前：${coopSlots.length} 个），你的单人进度绝不影响联机进度。</p>
-          <button id="backToSoloBtn" class="btn-secondary">先体验单人 7×7 试炼</button>
-        </div>
-      `;
+        : renderCoopLobbyPanel({
+            coopSubMode: this.coopSubMode,
+            selectedDifficulty: this.selectedDifficulty,
+            selectedMapId: this.selectedMapId,
+            customSeed: this.customSeed,
+            myName: this.coopMyName,
+            myRole: this.coopMyRole,
+            joinCode: this.coopJoinCode,
+            netStatus: this.coopNetStatus,
+            netMessage: this.coopNetMessage,
+            room: this.coopRoom,
+            isHost: this.coopNet.isHost,
+            localPlayerId: this.coopLocalPlayerId,
+            hotseatCount: this.coopHotseatCount,
+            hotseatSlots: this.coopHotseatSlots,
+            savedSlots: coopSlots,
+          });
 
     this.root.innerHTML = `
       <div class="app-shell">
         <header class="lobby-header">
           <div class="lobby-badge-row">
-            <span class="lobby-badge">V0.6 · 84技能(含12全职业中立探查) · 技能冷却CD · 10格背包三合一 · 深坑绕路</span>
+            <span class="lobby-badge">V0.8 · 多人联机(2~3人在线/同屏) · 双向偷袭 · 84技能 · 剩余怪实时显示</span>
             ${isTunerConnected() ? `<span class="tuner-pill">🔧 数值修改器已连接</span>` : ''}
           </div>
           <h1 class="lobby-title">遗迹试炼 · RELIC TRIAL</h1>
-          <p class="lobby-subtitle">前期白绿技能 + 单属性扎实运营 · 怪物带护甲每回合压迫 · 三同色合成突破高阶 · 打完 Boss 解封下层石门</p>
+          <p class="lobby-subtitle">单人 8×8 / 多人 9×9 独立存档 · 普攻同步交锋 · 技能先手控制 · 双向 2 倍偷袭 · 打完 Boss 解封石门</p>
         </header>
 
         <div class="mode-tabs">
@@ -388,7 +594,7 @@ export class TempleApp {
             单人职业试炼 <span class="mode-tab-tag">${cfg.soloBoardSize}×${cfg.soloBoardSize} · ${cfg.maxFloors}层</span>
           </button>
           <button class="mode-tab ${this.lobbyMode === 'coop' ? 'active' : ''}" data-mode="coop">
-            三人联机合作 <span class="mode-tab-tag">${cfg.coopBoardSize}×${cfg.coopBoardSize} · 独立存档</span>
+            多人联机模式 <span class="mode-tab-tag">2~3人 · ${cfg.coopBoardSize}×${cfg.coopBoardSize} · 独立存档</span>
           </button>
         </div>
 
@@ -417,6 +623,9 @@ export class TempleApp {
         const diff = (btn.dataset.diffId as DifficultyId) || 'normal';
         this.selectedDifficulty = diff;
         setActiveBalanceConfig(getDifficultyPreset(diff));
+        if (this.coopRoom && this.coopNet.isHost) {
+          this.coopNet.updateHostRoomSettings({ difficulty: diff });
+        }
         this.render();
       });
     });
@@ -449,9 +658,413 @@ export class TempleApp {
       this.resumeSoloRun(this.selectedRole);
     });
 
-    this.root.querySelector('#backToSoloBtn')?.addEventListener('click', () => {
-      this.lobbyMode = 'solo';
+    // ---- Multiplayer Lobby Events ----
+    this.root.querySelectorAll<HTMLButtonElement>('[data-coop-sub]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.coopSubMode = btn.dataset.coopSub === 'hotseat' ? 'hotseat' : 'online';
+        this.render();
+      });
+    });
+
+    this.root.querySelector<HTMLInputElement>('#coopMyName')?.addEventListener('input', (e) => {
+      this.coopMyName = (e.target as HTMLInputElement).value;
+    });
+
+    this.root.querySelector<HTMLSelectElement>('#coopMyRole')?.addEventListener('change', (e) => {
+      this.coopMyRole = ((e.target as HTMLSelectElement).value as RoleId) || 'warrior';
+    });
+
+    this.root.querySelector<HTMLInputElement>('#coopJoinCode')?.addEventListener('input', (e) => {
+      this.coopJoinCode = (e.target as HTMLInputElement).value.toUpperCase();
+    });
+
+    this.root.querySelector('#coopCreateRoomBtn')?.addEventListener('click', () => {
+      this.coopNet.createRoom(
+        this.coopMyName,
+        this.coopMyRole,
+        this.selectedMapId,
+        this.selectedDifficulty,
+        this.customSeed
+      );
+    });
+
+    this.root.querySelector('#coopJoinRoomBtn')?.addEventListener('click', () => {
+      this.coopNet.joinRoom(this.coopJoinCode, this.coopMyName, this.coopMyRole);
+    });
+
+    this.root.querySelector<HTMLSelectElement>('#coopInRoomRole')?.addEventListener('change', (e) => {
+      const roleId = ((e.target as HTMLSelectElement).value as RoleId) || 'warrior';
+      this.coopMyRole = roleId;
+      this.coopNet.updateLocalLobby({ roleId });
+    });
+
+    this.root.querySelector('#coopCopyInviteBtn')?.addEventListener('click', () => {
+      if (!this.coopRoom) return;
+      const url = buildInviteUrl(this.coopRoom.roomCode);
+      if (navigator.clipboard) void navigator.clipboard.writeText(url);
+      this.coopNetMessage = `已复制邀请链接：${url}`;
+      this.coopNetStatus = 'connected';
       this.render();
+    });
+
+    this.root.querySelector('#coopCopyCodeBtn')?.addEventListener('click', () => {
+      if (!this.coopRoom) return;
+      if (navigator.clipboard) void navigator.clipboard.writeText(this.coopRoom.roomCode);
+      this.coopNetMessage = `已复制房间号：${this.coopRoom.roomCode}`;
+      this.coopNetStatus = 'connected';
+      this.render();
+    });
+
+    this.root.querySelector('#coopLeaveRoomBtn')?.addEventListener('click', () => {
+      this.coopNet.destroy();
+      this.coopRoom = null;
+      this.coopNetStatus = 'idle';
+      this.coopNetMessage = '';
+      this.render();
+    });
+
+    this.root.querySelector('#coopStartOnlineBtn')?.addEventListener('click', () => {
+      if (!this.coopRoom || !this.coopNet.isHost || this.coopRoom.members.length < 2) return;
+      const roster = this.coopRoom.members.map((m) => ({
+        playerId: m.playerId,
+        name: m.name,
+        roleId: m.roleId,
+      }));
+      const state = createCoopRun(
+        roster,
+        this.coopRoom.mapId,
+        this.coopRoom.customSeed,
+        this.coopRoom.difficulty
+      );
+      this.coopIsOnline = true;
+      this.coopState = state;
+      this.armedSlotIndex = null;
+      this.bagOpen = false;
+      this.selectedSynthUids.clear();
+      this.swappingBagUid = null;
+      this.coopNet.updateHostRoomSettings({ inGame: true });
+      this.persistCoopState(state);
+      this.coopNet.broadcastGame(state, 'descend');
+    });
+
+    // Local Hot-Seat Events
+    this.root.querySelectorAll<HTMLButtonElement>('[data-hotseat-count]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.coopHotseatCount = btn.dataset.hotseatCount === '3' ? 3 : 2;
+        this.render();
+      });
+    });
+
+    this.root.querySelectorAll<HTMLInputElement>('[data-hotseat-name]').forEach((inp) => {
+      inp.addEventListener('input', () => {
+        const idx = Number(inp.dataset.hotseatName);
+        if (this.coopHotseatSlots[idx]) this.coopHotseatSlots[idx].name = inp.value;
+      });
+    });
+
+    this.root.querySelectorAll<HTMLSelectElement>('[data-hotseat-role]').forEach((sel) => {
+      sel.addEventListener('change', () => {
+        const idx = Number(sel.dataset.hotseatRole);
+        if (this.coopHotseatSlots[idx]) {
+          this.coopHotseatSlots[idx].roleId = (sel.value as RoleId) || 'warrior';
+          this.render();
+        }
+      });
+    });
+
+    this.root.querySelector('#coopStartHotseatBtn')?.addEventListener('click', () => {
+      const roster = this.coopHotseatSlots.slice(0, this.coopHotseatCount).map((s) => ({
+        playerId: s.playerId,
+        name: s.name.trim() || s.playerId.toUpperCase(),
+        roleId: s.roleId,
+      }));
+      const state = createCoopRun(roster, this.selectedMapId, this.customSeed, this.selectedDifficulty);
+      this.coopIsOnline = false;
+      this.coopState = state;
+      this.coopViewPlayerId = state.players[0].playerId;
+      this.armedSlotIndex = null;
+      this.bagOpen = false;
+      this.selectedSynthUids.clear();
+      this.swappingBagUid = null;
+      this.screen = 'coop_game';
+      this.persistCoopState(state);
+      soundEngine.play('descend');
+      this.render();
+    });
+
+    // Resume / Delete Independent Co-op Save Slots
+    this.root.querySelectorAll<HTMLButtonElement>('[data-coop-resume]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const slotId = btn.dataset.coopResume || '';
+        const slot = saveStore.listCoopSlots().find((s) => s.slotId === slotId);
+        if (!slot || !slot.activeRun) return;
+        this.coopState = slot.activeRun;
+        this.armedSlotIndex = null;
+        this.bagOpen = false;
+        this.selectedSynthUids.clear();
+        this.swappingBagUid = null;
+        if (this.coopSubMode === 'online' && this.coopRoom && this.coopNet.isHost) {
+          this.coopIsOnline = true;
+          this.coopNet.updateHostRoomSettings({ inGame: true });
+          this.coopNet.broadcastGame(slot.activeRun, 'descend');
+        } else {
+          this.coopIsOnline = false;
+          this.coopViewPlayerId = getActiveHero(slot.activeRun).playerId;
+          this.screen = 'coop_game';
+          soundEngine.play('descend');
+          this.render();
+        }
+      });
+    });
+
+    this.root.querySelectorAll<HTMLButtonElement>('[data-coop-del-slot]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        saveStore.deleteCoopSlot(btn.dataset.coopDelSlot || '');
+        this.render();
+      });
+    });
+  }
+
+  private renderCoopGame(state: CoopGameState): void {
+    const viewHero = this.getControlledCoopHero() ?? getActiveHero(state);
+    this.root.innerHTML = renderCoopGameScreen({
+      state,
+      isOnline: this.coopIsOnline,
+      roomCode: this.coopIsOnline ? (this.coopRoom?.roomCode ?? null) : null,
+      localPlayerId: this.coopLocalPlayerId,
+      viewPlayerId: this.coopViewPlayerId,
+      armedSlotIndex: this.armedSlotIndex,
+      bagOpen: this.bagOpen,
+      selectedSynthUids: this.selectedSynthUids,
+      swappingBagUid: this.swappingBagUid,
+      toastText: this.toastText,
+    });
+
+    // Tile clicks
+    this.root.querySelectorAll<HTMLButtonElement>('.tile').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const r = Number(btn.dataset.row);
+        const c = Number(btn.dataset.col);
+        if (this.armedSlotIndex !== null) {
+          const slotIdx = this.armedSlotIndex;
+          this.armedSlotIndex = null;
+          this.sendCoopAction(viewHero.playerId, { type: 'cast_skill', slotIndex: slotIdx, targetRow: r, targetCol: c });
+        } else {
+          this.sendCoopAction(viewHero.playerId, { type: 'click_tile', row: r, col: c });
+        }
+      });
+    });
+
+    // Active skills & Pass Turn
+    this.root.querySelectorAll<HTMLButtonElement>('[data-coop-active-idx]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.handleCoopActiveSkillClick(Number(btn.dataset.coopActiveIdx));
+      });
+    });
+
+    this.root.querySelector('#coopPassTurnBtn')?.addEventListener('click', () => {
+      this.armedSlotIndex = null;
+      this.sendCoopAction(viewHero.playerId, { type: 'pass_turn' });
+    });
+
+    this.root.querySelector('#cancelArmedBtn')?.addEventListener('click', () => {
+      this.armedSlotIndex = null;
+      this.render();
+    });
+
+    // Inspect teammate card in Hot-Seat mode
+    this.root.querySelectorAll<HTMLElement>('[data-coop-inspect]').forEach((card) => {
+      card.addEventListener('click', () => {
+        if (this.coopIsOnline) return;
+        this.coopViewPlayerId = card.dataset.coopInspect || this.coopViewPlayerId;
+        this.armedSlotIndex = null;
+        this.render();
+      });
+    });
+
+    // Unequip to bag
+    this.root.querySelectorAll<HTMLButtonElement>('[data-coop-unequip-idx]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const kind = btn.dataset.coopUnequipKind === 'passive' ? 'passive' : 'active';
+        this.sendCoopAction(viewHero.playerId, { type: 'unequip_bag', kind, slotIndex: Number(btn.dataset.coopUnequipIdx) });
+      });
+    });
+
+    // Bag toggle & bag actions
+    const toggleBag = () => {
+      this.bagOpen = !this.bagOpen;
+      this.swappingBagUid = null;
+      this.render();
+    };
+    this.root.querySelector('#openBagTopBtn')?.addEventListener('click', toggleBag);
+    this.root.querySelector('#openBagSideBtn')?.addEventListener('click', toggleBag);
+    this.root.querySelector('#closeBagBtn')?.addEventListener('click', () => {
+      this.bagOpen = false;
+      this.swappingBagUid = null;
+      this.render();
+    });
+
+    this.root.querySelectorAll<HTMLButtonElement>('[data-coop-quick-synth]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const rarity = btn.dataset.coopQuickSynth as RarityId;
+        const uids = viewHero.skillBag.filter((s) => s.rarity === rarity).slice(0, 3).map((s) => s.uid);
+        this.selectedSynthUids.clear();
+        this.swappingBagUid = null;
+        this.bagOpen = false;
+        this.sendCoopAction(viewHero.playerId, { type: 'start_synth', bagUids: uids });
+      });
+    });
+
+    this.root.querySelectorAll<HTMLButtonElement>('[data-synth-toggle]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const uid = btn.dataset.synthToggle || '';
+        if (this.selectedSynthUids.has(uid)) {
+          this.selectedSynthUids.delete(uid);
+        } else {
+          const item = viewHero.skillBag.find((s) => s.uid === uid);
+          if (item) {
+            const first = viewHero.skillBag.find((s) => this.selectedSynthUids.has(s.uid));
+            if (first && first.rarity !== item.rarity) this.selectedSynthUids.clear();
+            if (this.selectedSynthUids.size < 3) this.selectedSynthUids.add(uid);
+          }
+        }
+        this.render();
+      });
+    });
+
+    this.root.querySelector('#coopManualSynthBtn')?.addEventListener('click', () => {
+      const uids = [...this.selectedSynthUids];
+      this.selectedSynthUids.clear();
+      this.swappingBagUid = null;
+      this.bagOpen = false;
+      this.sendCoopAction(viewHero.playerId, { type: 'start_synth', bagUids: uids });
+    });
+
+    this.root.querySelectorAll<HTMLButtonElement>('[data-coop-bag-equip]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const uid = btn.dataset.coopBagEquip || '';
+        const item = viewHero.skillBag.find((s) => s.uid === uid);
+        if (!item) return;
+        const tpl = getSkillTemplate(item.skillId);
+        const bar = tpl.kind === 'active' ? viewHero.activeSkills : viewHero.passiveSkills;
+        const maxBar = tpl.kind === 'active' ? MAX_ACTIVE_SKILLS : MAX_PASSIVE_SKILLS;
+        if (bar.some((s) => s.skillId === item.skillId) || bar.length < maxBar) {
+          this.swappingBagUid = null;
+          this.sendCoopAction(viewHero.playerId, { type: 'equip_bag', bagUid: uid });
+        } else {
+          this.swappingBagUid = uid;
+          this.render();
+        }
+      });
+    });
+
+    this.root.querySelectorAll<HTMLButtonElement>('[data-coop-swap-slot]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        if (!this.swappingBagUid) return;
+        const uid = this.swappingBagUid;
+        this.swappingBagUid = null;
+        this.sendCoopAction(viewHero.playerId, {
+          type: 'equip_bag',
+          bagUid: uid,
+          replaceSlotIndex: Number(btn.dataset.coopSwapSlot),
+        });
+      });
+    });
+
+    this.root.querySelector('#cancelSwapBtn')?.addEventListener('click', () => {
+      this.swappingBagUid = null;
+      this.render();
+    });
+
+    this.root.querySelectorAll<HTMLButtonElement>('[data-coop-bag-discard]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const uid = btn.dataset.coopBagDiscard || '';
+        this.selectedSynthUids.delete(uid);
+        this.sendCoopAction(viewHero.playerId, { type: 'discard_bag', bagUid: uid });
+      });
+    });
+
+    // Modals (Level-Up / Chest / Synthesis / Overflow)
+    this.root.querySelectorAll<HTMLButtonElement>('[data-coop-choice-id]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const actorId = btn.dataset.modalHero || viewHero.playerId;
+        this.sendCoopAction(actorId, { type: 'select_levelup', choiceId: btn.dataset.coopChoiceId || '' });
+      });
+    });
+
+    this.root.querySelectorAll<HTMLButtonElement>('[data-coop-synth-pick]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const actorId = btn.dataset.modalHero || viewHero.playerId;
+        this.sendCoopAction(actorId, { type: 'select_synthesis', choiceId: btn.dataset.coopSynthPick || '' });
+      });
+    });
+
+    this.root.querySelector<HTMLButtonElement>('#coopChestAcceptBtn')?.addEventListener('click', (e) => {
+      const actorId = (e.currentTarget as HTMLButtonElement).dataset.modalHero || viewHero.playerId;
+      this.sendCoopAction(actorId, { type: 'resolve_chest', decision: 'accept' });
+    });
+
+    this.root.querySelector<HTMLButtonElement>('#coopChestDiscardBtn')?.addEventListener('click', (e) => {
+      const actorId = (e.currentTarget as HTMLButtonElement).dataset.modalHero || viewHero.playerId;
+      this.sendCoopAction(actorId, { type: 'resolve_chest', decision: 'discard' });
+    });
+
+    this.root.querySelectorAll<HTMLButtonElement>('[data-coop-overflow-replace]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const actorId = btn.dataset.modalHero || viewHero.playerId;
+        this.sendCoopAction(actorId, { type: 'resolve_overflow', replaceUid: btn.dataset.coopOverflowReplace || null });
+      });
+    });
+
+    this.root.querySelector<HTMLButtonElement>('#coopOverflowDiscardBtn')?.addEventListener('click', (e) => {
+      const actorId = (e.currentTarget as HTMLButtonElement).dataset.modalHero || viewHero.playerId;
+      this.sendCoopAction(actorId, { type: 'resolve_overflow', replaceUid: null });
+    });
+
+    // Team chat
+    const sendChat = () => {
+      const inp = this.root.querySelector<HTMLInputElement>('#coopChatInput');
+      if (!inp || !inp.value.trim()) return;
+      const txt = inp.value.trim();
+      inp.value = '';
+      this.sendCoopAction(viewHero.playerId, { type: 'chat', text: txt });
+    };
+    this.root.querySelector('#coopChatSendBtn')?.addEventListener('click', sendChat);
+    this.root.querySelector<HTMLInputElement>('#coopChatInput')?.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        sendChat();
+      }
+    });
+
+    // Topbar actions
+    this.root.querySelector('#coopCopyRoomIngameBtn')?.addEventListener('click', () => {
+      if (!this.coopRoom) return;
+      const url = buildInviteUrl(this.coopRoom.roomCode);
+      if (navigator.clipboard) void navigator.clipboard.writeText(url);
+      this.showToast(`已复制联机邀请链接（房间 ${this.coopRoom.roomCode}）`);
+      this.render();
+    });
+
+    this.root.querySelector('#muteBtn')?.addEventListener('click', () => {
+      soundEngine.muted = !soundEngine.muted;
+      this.render();
+    });
+
+    this.root.querySelectorAll<HTMLButtonElement>('#coopReturnLobbyBtn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        if (this.coopIsOnline && this.coopNet.isHost) {
+          this.coopNet.broadcastReturnLobby();
+        } else {
+          this.coopState = null;
+          this.armedSlotIndex = null;
+          this.bagOpen = false;
+          this.screen = 'lobby';
+          this.lobbyMode = 'coop';
+          this.render();
+        }
+      });
     });
   }
 
@@ -914,6 +1527,7 @@ export class TempleApp {
     const diffMeta = DIFFICULTY_META.find((d) => d.id === state.difficulty) ?? DIFFICULTY_META[1];
     const nextMilestone = Math.ceil((state.player.level + 1) / 5) * 5;
     const synthReadyCount = this.getSynthesizableRarities(state).length;
+    const mobStats = getRemainingMonsterStats(state);
 
     const buffs: string[] = [];
     if (state.player.guardTurns > 0) buffs.push(`坚守减伤 (${state.player.guardTurns}轮)`);
@@ -1026,6 +1640,7 @@ export class TempleApp {
             <span class="floor-badge">${theme.name} · 第 ${state.floor} / ${state.maxFloors} 层</span>
             <span class="pill" style="color:${diffMeta.color};border-color:${diffMeta.color}">${diffMeta.name}</span>
             <button id="copySeedBtn" class="seed-chip" title="点击复制本局种子码">种子: ${state.seed} 📋</button>
+            <span class="key-pill ${mobStats.totalAlive === 0 ? 'has-key' : 'mob-count-pill'}">${mobStats.totalAlive === 0 ? '✨ 本层已清怪' : `👹 剩余怪物 ${mobStats.totalAlive}${mobStats.bossAlive ? '（含Boss）' : ''}`}</span>
             <span class="key-pill ${state.keys > 0 ? 'has-key' : ''}">🔑 钥匙 ×${state.keys}</span>
             <span class="key-pill ${state.exitUnlocked ? 'has-key' : ''}">${state.exitUnlocked ? '🚪 Boss已破 · 石门开启' : '🔒 石门待破Boss'}</span>
             ${isTunerConnected() ? `<span class="tuner-pill">🔧 修改器已连</span>` : ''}

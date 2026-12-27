@@ -2029,3 +2029,367 @@ button:disabled {
 .tile.scout-scan_danger {
   border-color: #e8685a !important;
 }
+
+/* ==================== V0.8 REMAINING MONSTERS & 2~3P MULTIPLAYER UI ==================== */
+.mob-count-pill {
+  border-color: rgba(232, 104, 90, 0.72) !important;
+  background: rgba(196, 52, 42, 0.2) !important;
+  color: #ffb3aa !important;
+}
+
+.turn-my-pill {
+  border-color: var(--gold) !important;
+  background: rgba(245, 201, 115, 0.22) !important;
+  color: #ffe8a3 !important;
+  box-shadow: 0 0 10px rgba(245, 201, 115, 0.3);
+}
+
+.coop-subtabs {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.coop-subtab {
+  flex: 1;
+  padding: 8px 12px;
+  border-radius: 9px;
+  border: 1px solid var(--border-stone);
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--text-muted);
+  font-size: 12.5px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.coop-subtab.active {
+  border-color: var(--gold);
+  background: rgba(245, 201, 115, 0.14);
+  color: var(--gold);
+}
+
+.coop-profile-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.coop-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.coop-select {
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border-stone);
+  background: #1a1410;
+  color: var(--text-main);
+  font-size: 13px;
+}
+
+.coop-select.compact,
+.seed-input.compact {
+  padding: 5px 8px;
+  font-size: 12px;
+}
+
+.coop-entry-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+
+.coop-entry-card {
+  padding: 13px;
+  border-radius: 10px;
+  border: 1px solid var(--border-stone);
+  background: rgba(255, 255, 255, 0.025);
+}
+
+.coop-entry-card h4 {
+  margin: 0 0 6px;
+  font-size: 14px;
+  color: var(--gold);
+}
+
+.coop-entry-card p {
+  margin: 0 0 10px;
+  font-size: 11.5px;
+  color: var(--text-muted);
+  line-height: 1.45;
+}
+
+.coop-code-input {
+  text-transform: uppercase;
+  letter-spacing: 0.12em;
+  font-weight: 800;
+  text-align: center;
+}
+
+.coop-net-banner {
+  margin-top: 10px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  font-size: 12px;
+  border: 1px solid var(--border-stone);
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.coop-net-banner.status-connected {
+  border-color: #52d17a;
+  background: rgba(82, 209, 122, 0.12);
+  color: #b7f7ca;
+}
+
+.coop-net-banner.status-error {
+  border-color: #e04f5f;
+  background: rgba(224, 79, 95, 0.14);
+  color: #ffb3bc;
+}
+
+.coop-room-hero {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--gold);
+  background: rgba(245, 201, 115, 0.09);
+}
+
+.coop-room-label {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.coop-room-code {
+  font-size: 26px;
+  font-weight: 900;
+  letter-spacing: 0.18em;
+  color: var(--gold);
+}
+
+.coop-member-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.coop-member-card {
+  padding: 10px;
+  border-radius: 10px;
+  border: 1px solid var(--border-stone);
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.coop-member-card.is-me {
+  border-color: var(--role-color, var(--gold));
+  background: rgba(245, 201, 115, 0.07);
+}
+
+.coop-member-card.empty {
+  border-style: dashed;
+  opacity: 0.68;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 6px;
+}
+
+.coop-member-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 6px;
+}
+
+.coop-member-tag {
+  font-size: 11px;
+  font-weight: 800;
+  padding: 1px 6px;
+  border-radius: 5px;
+  border: 1px solid var(--border-stone);
+}
+
+.coop-conn-dot.on {
+  font-size: 10.5px;
+  color: #52d17a;
+}
+
+.coop-conn-dot.off {
+  font-size: 10.5px;
+  color: #e04f5f;
+}
+
+.coop-member-main {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.coop-member-name {
+  font-size: 13px;
+  font-weight: 700;
+  margin-bottom: 4px;
+}
+
+.coop-member-role,
+.coop-member-empty-txt {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.coop-hotseat-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.coop-wait-hint {
+  font-size: 12.5px;
+  color: var(--gold);
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: rgba(245, 201, 115, 0.1);
+}
+
+.coop-saves-box {
+  margin-top: 14px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-stone);
+}
+
+.coop-sub-title {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--gold);
+  margin-bottom: 8px;
+}
+
+.coop-save-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.coop-save-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border-stone);
+  background: rgba(255, 255, 255, 0.025);
+  font-size: 12px;
+}
+
+.coop-save-meta {
+  display: block;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+/* Party Roster in Co-op Game Left Sidebar */
+.party-roster-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.party-mini-card {
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--border-stone);
+  background: rgba(255, 255, 255, 0.025);
+  cursor: pointer;
+}
+
+.party-mini-card.active-turn {
+  border-color: var(--p-color, var(--gold));
+  background: rgba(245, 201, 115, 0.11);
+  box-shadow: 0 0 10px rgba(245, 201, 115, 0.22);
+}
+
+.party-mini-card.downed {
+  opacity: 0.6;
+  border-color: #7c2d2d;
+}
+
+.party-mini-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 11.5px;
+  margin-bottom: 4px;
+}
+
+.party-mini-state {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--gold);
+}
+
+.party-mini-bars {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.party-mini-nums {
+  font-size: 10px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.coop-chat-bar {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.coop-chat-bar input {
+  flex: 1;
+}
+
+/* Compact 9x9 Co-op Board Sizing */
+.temple-board.coop-board {
+  gap: 5px;
+  max-width: 650px;
+}
+
+.temple-board.coop-board .m-atk-badge,
+.temple-board.coop-board .m-cd-badge {
+  font-size: 8.5px;
+}
+
+.temple-board.coop-board .tile-caption {
+  font-size: 8.5px;
+}
+
+.temple-board.coop-board .clue-badge {
+  width: 28px;
+  height: 28px;
+}
+
+.temple-board.coop-board .clue-badge .clue-num {
+  font-size: 11.5px;
+}
+
+@media (max-width: 900px) {
+  .coop-entry-grid,
+  .coop-member-grid,
+  .coop-profile-row {
+    grid-template-columns: 1fr;
+  }
+}
