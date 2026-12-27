@@ -9,6 +9,9 @@ import {
   getRoleMeta,
   getRoleSkillPool,
   getSkillTemplate,
+  PROBE_REVEAL_COUNTS,
+  SENSE_CLUE_BONUS_PCT,
+  SWIFT_CD_RULES,
   type PassiveSkillEffect,
 } from '../roles/skills';
 import type {
@@ -626,8 +629,7 @@ function applyHiddenMobSightPassive(state: GameState): void {
   if (sights.length === 0) return;
   let wantCount = 0;
   for (const p of sights) {
-    const rank = getRarityMeta(p.inst.rarity).rank;
-    wantCount += rank >= 4 ? 5 : rank >= 2 ? 4 : 3;
+    wantCount += PROBE_REVEAL_COUNTS[p.inst.rarity];
   }
 
   const hiddenMobs: Tile[] = [];
@@ -650,7 +652,7 @@ function applyHiddenMobSightPassive(state: GameState): void {
   for (const t of picked) {
     t.scoutMark = 'monster';
   }
-  addLog(state, `👁️ 被动【猎手直觉】生效：已透视标记本层 ${picked.length} 只未翻开小怪的位置！`, 'skill');
+  addLog(state, `👁️ 被动【探查】生效：已透视标记本层 ${picked.length} 只未翻开小怪的位置！`, 'skill');
 }
 
 function acquireSkill(
@@ -1015,7 +1017,8 @@ function damageMonster(
   tile: Tile,
   rawDamage: number,
   source: 'basic' | 'skill' | 'burn' | 'poison' | 'thorns' | 'holy',
-  pierce: 'none' | 'half' | 'full' = 'none'
+  pierce: 'none' | 'half' | 'full' = 'none',
+  isAmbush = false
 ): { killed: boolean; dealt: number } {
   const m = tile.monster;
   if (!m || m.hp <= 0) return { killed: false, dealt: 0 };
@@ -1038,7 +1041,8 @@ function damageMonster(
     mult *= rollCritMult(state, tile.row * 10 + tile.col);
   }
 
-  const dmg = Math.max(1, Math.round(rawDamage * mult) - effectiveDef);
+  const baseDmg = Math.max(1, Math.round(rawDamage * mult) - effectiveDef);
+  const dmg = isAmbush ? baseDmg * 2 : baseDmg;
   m.hp = Math.max(0, m.hp - dmg);
 
   const colorMap: Record<typeof source, string> = {
@@ -1049,7 +1053,13 @@ function damageMonster(
     thorns: '#f4a261',
     holy: '#fff3b0',
   };
-  addFloat(state, tile.row, tile.col, `-${dmg}`, colorMap[source]);
+  addFloat(
+    state,
+    tile.row,
+    tile.col,
+    isAmbush ? `🎯偷袭-${dmg}` : `-${dmg}`,
+    isAmbush ? '#72efdd' : colorMap[source]
+  );
 
   if (m.hp <= 0) {
     const savedPoison = m.status.poison;
@@ -1072,10 +1082,26 @@ function damageMonster(
       state.player.hp = Math.min(state.player.maxHp, state.player.hp + heal);
       gainMp(state, 1);
     }
-    for (const p of getPassivesByHook(state, 'kill_cd_reduce')) {
-      const cut = getRarityMeta(p.inst.rarity).rank >= 4 ? 2 : 1;
-      for (const sk of state.player.activeSkills) {
-        if ((sk.currentCd ?? 0) > 0) sk.currentCd = Math.max(0, (sk.currentCd ?? 0) - cut);
+    const swiftPassives = getPassivesByHook(state, 'kill_cd_reduce');
+    if (swiftPassives.length > 0) {
+      state.player.swiftKillCounter = (state.player.swiftKillCounter ?? 0) + 1;
+      for (const p of swiftPassives) {
+        const rule = SWIFT_CD_RULES[p.inst.rarity];
+        if (state.player.swiftKillCounter % rule.killsNeeded === 0) {
+          if (rule.resetAll) {
+            for (const sk of state.player.activeSkills) sk.currentCd = 0;
+            for (const sk of state.player.skillBag) sk.currentCd = 0;
+            addLog(state, `⏱️ 被动【迅捷】触发：所有主动技能冷却立刻刷新！`, 'skill');
+          } else {
+            for (const sk of state.player.activeSkills) {
+              if ((sk.currentCd ?? 0) > 0) sk.currentCd = Math.max(0, (sk.currentCd ?? 0) - rule.cdReduce);
+            }
+            for (const sk of state.player.skillBag) {
+              if ((sk.currentCd ?? 0) > 0) sk.currentCd = Math.max(0, (sk.currentCd ?? 0) - rule.cdReduce);
+            }
+            addLog(state, `⏱️ 被动【迅捷】触发：所有主动技能冷却 -${rule.cdReduce} 回合！`, 'skill');
+          }
+        }
       }
     }
     if (hadBurn && getPassivesByHook(state, 'ember_mana').length > 0) {
@@ -1144,11 +1170,14 @@ function revealTileInternal(state: GameState, tile: Tile, fromEffect = false): v
       const extraCluePassives = getPassivesByHook(state, 'extra_clues');
       if (extraCluePassives.length > 0) {
         const extraPct = Math.min(
-          85,
-          extraCluePassives.reduce((s, p) => s + Math.round(p.baseValue * p.utilityMult), 0)
+          100,
+          extraCluePassives.reduce((s, p) => s + SENSE_CLUE_BONUS_PCT[p.inst.rarity], 0)
         );
+        const baseP = Math.max(0, Math.min(0.99, getActiveBalanceConfig().emptyClueChance));
+        // Convert additive +extraPct% total probability into conditional roll on non-clue empty tiles
+        const condProb = Math.min(1, (extraPct / 100) / Math.max(0.01, 1 - baseP));
         const rng = new SeededRNG(`${state.seed}::xclue::F${state.floor}::${tile.row}_${tile.col}`);
-        if (rng.next() * 100 < extraPct) tile.hasClue = true;
+        if (rng.next() < condProb) tile.hasClue = true;
       }
     }
     if (tile.hasClue) {
@@ -1242,7 +1271,10 @@ function advanceRound(state: GameState, justCastSkillUid?: string): void {
       if (res.killed) continue;
     }
 
-    if (monster.status.frozen > 0) {
+    if (monster.actedThisTurn) {
+      // Already traded blows simultaneously during player's basic attack this turn
+      monster.actedThisTurn = false;
+    } else if (monster.status.frozen > 0) {
       monster.status.frozen--;
       addFloat(state, tile.row, tile.col, '❄️冻结', '#72efdd');
     } else {
@@ -1279,14 +1311,20 @@ function advanceRound(state: GameState, justCastSkillUid?: string): void {
   theme.hooks?.onRoundEnd?.(state);
 }
 
-function executeMonsterAttack(state: GameState, tile: Tile, monster: MonsterEntity): void {
+function executeMonsterAttack(
+  state: GameState,
+  tile: Tile,
+  monster: MonsterEntity,
+  isAmbush = false
+): void {
   let incoming = monster.atk;
   if (monster.status.weakened > 0) incoming = Math.max(1, Math.round(incoming * 0.65));
   if (state.player.sanctuaryTurns > 0) incoming = Math.max(1, Math.round(incoming * 0.5));
   if (state.player.guardTurns > 0) incoming = Math.max(1, Math.round(incoming * 0.5));
 
   const effDef = getEffectiveDef(state);
-  const afterDef = Math.max(1, incoming - effDef);
+  const baseAfterDef = Math.max(1, incoming - effDef);
+  const afterDef = isAmbush ? baseAfterDef * 2 : baseAfterDef;
   const hadShield = state.player.shield > 0;
 
   let hpLoss = afterDef;
@@ -1297,9 +1335,12 @@ function executeMonsterAttack(state: GameState, tile: Tile, monster: MonsterEnti
   }
 
   state.player.hp = Math.max(0, state.player.hp - hpLoss);
+  if (isAmbush) {
+    addFloat(state, tile.row, tile.col, `⚠️偷袭×2!`, '#ff4d6d');
+  }
   addLog(
     state,
-    `${monster.name} 发动攻击！造成 ${afterDef} 点伤害${hpLoss < afterDef ? `（护盾吸收 ${afterDef - hpLoss}）` : ''}。`,
+    `${isAmbush ? '⚠️ 【怪物偷袭·双倍伤害】' : ''}${monster.name} 发动${isAmbush ? '偷袭' : '攻击'}！造成 ${afterDef} 点伤害${hpLoss < afterDef ? `（护盾吸收 ${afterDef - hpLoss}）` : ''}。`,
     'enemy'
   );
 
@@ -1379,7 +1420,75 @@ export function clickTile(state: GameState, row: number, col: number): ActionRes
       addLog(state, `该石板被周围未冻结的怪物封锁，请先清除或冰冻怪物！`, 'system');
       return { ok: false, sound: 'locked', message: '被相邻怪物封锁，先清怪！' };
     }
+    const wasScoutedMonster = tile.scoutMark === 'monster' || tile.scoutMark === 'boss';
     revealTileInternal(state, tile, false);
+
+    if (tile.content === 'monster' && tile.monster && tile.monster.hp > 0) {
+      if (wasScoutedMonster) {
+        // Player Ambush! Flipping a tile already pinpointed by scouting triggers a 2x basic ambush strike,
+        // and the ambushed monster cannot counterattack this turn!
+        const m = tile.monster;
+        const mName = m.name;
+        const atk = getEffectiveAtk(state);
+        for (const p of getPassivesByHook(state, 'basic_shield')) {
+          state.player.shield += Math.max(1, Math.round(p.baseValue * p.utilityMult));
+        }
+        if (getPassivesByHook(state, 'basic_armor_break').length > 0) {
+          m.status.armorBreak = Math.max(m.status.armorBreak, 2);
+        }
+        for (const p of getPassivesByHook(state, 'basic_burn')) {
+          m.status.burn += Math.max(1, Math.round(p.baseValue * p.utilityMult));
+        }
+        for (const p of getPassivesByHook(state, 'basic_poison')) {
+          m.status.poison += Math.max(1, Math.round(p.baseValue * p.utilityMult));
+        }
+        if (m.status.poison > 0 && getPassivesByHook(state, 'poison_weaken').length > 0) {
+          m.status.weakened = Math.max(m.status.weakened, 2);
+        }
+        for (const p of getPassivesByHook(state, 'basic_freeze')) {
+          const rng = new SeededRNG(`${state.seed}::frz::T${state.turn}::${row}_${col}`);
+          if (rng.next() * 100 < Math.min(75, Math.round(p.baseValue * p.utilityMult))) {
+            m.status.frozen = Math.max(m.status.frozen, 1);
+          }
+        }
+
+        const res = damageMonster(state, tile, atk, 'basic', 'none', true);
+        if (!res.killed && tile.monster) {
+          tile.monster.ambushedThisTurn = true;
+        }
+        addLog(
+          state,
+          `🎯 【玩家偷袭·双倍伤害】翻开已探查的 ${mName} 发动偷袭，造成 ${res.dealt} 点双倍伤害${res.killed ? '（直接秒杀！）' : '（本回合不反击！）'}`,
+          'skill'
+        );
+
+        const killChains = getPassivesByHook(state, 'kill_chain');
+        if (res.killed && killChains.length > 0) {
+          shatterAdjacentTile(state, row, col);
+          const extraMp = getRarityMeta(killChains[0].inst.rarity).rank >= 4 ? 2 : 1;
+          gainMp(state, extraMp);
+          addLog(state, `被动【斩杀连动】触发：跳过其余怪物回合，震开邻板并回 +${extraMp} 魔力！`, 'skill');
+        } else {
+          advanceRound(state);
+        }
+        return { ok: true, sound: 'hit' };
+      } else {
+        // Monster Ambush! Blindly flipping an unscouted monster triggers a 2x ambush strike against the player!
+        // (Unless prevented by Mage passive "寒霜光环" which grants +1 countdown for first-strike safety)
+        if (getPassivesByHook(state, 'chill_aura').length === 0) {
+          executeMonsterAttack(state, tile, tile.monster, true);
+          if (tile.monster && tile.monster.hp > 0) {
+            tile.monster.actedThisTurn = true;
+            tile.monster.countdown = tile.monster.maxCountdown;
+          }
+        }
+        if (state.status === 'playing') {
+          advanceRound(state);
+        }
+        return { ok: true, sound: 'flip' };
+      }
+    }
+
     advanceRound(state);
     return { ok: true, sound: 'flip' };
   }
@@ -1393,6 +1502,17 @@ export function clickTile(state: GameState, row: number, col: number): ActionRes
 
     const atk = getEffectiveAtk(state);
     const m = tile.monster;
+
+    // Simultaneous basic-attack rule:
+    // If target monster is not frozen and ready to attack this turn (countdown <= 1),
+    // player & monster strike AT THE SAME TIME — even if player one-shots the monster, player still takes its hit!
+    const wasFrozen = m.status.frozen > 0;
+    const monsterTradesSimultaneously = !wasFrozen && m.countdown <= 1;
+    const monsterSnapshot: MonsterEntity = {
+      ...m,
+      hp: 0, // Used if monster dies during simultaneous exchange (no thorns/iceBarrier counter on a corpse)
+      status: { ...m.status },
+    };
 
     for (const p of getPassivesByHook(state, 'basic_shield')) {
       state.player.shield += Math.max(1, Math.round(p.baseValue * p.utilityMult));
@@ -1417,8 +1537,25 @@ export function clickTile(state: GameState, row: number, col: number): ActionRes
     }
 
     const res = damageMonster(state, tile, atk, 'basic', 'none');
-    addLog(state, `普攻 ${m.name}（目标防御 ${m.def}），造成 ${res.dealt} 点伤害。`, 'player');
+    addLog(
+      state,
+      `${monsterTradesSimultaneously ? '⚔️ 同步交锋！' : ''}普攻 ${monsterSnapshot.name}（目标防御 ${monsterSnapshot.def}），造成 ${res.dealt} 点伤害。`,
+      'player'
+    );
     gainMp(state, 1);
+
+    // Resolve target monster's simultaneous counter-strike right alongside the player's basic attack!
+    if (monsterTradesSimultaneously && state.status === 'playing') {
+      executeMonsterAttack(state, tile, res.killed ? monsterSnapshot : m);
+      if (!res.killed && tile.monster && tile.monster.hp > 0) {
+        tile.monster.actedThisTurn = true;
+        tile.monster.countdown = tile.monster.maxCountdown;
+      }
+    }
+
+    if (state.status !== 'playing') {
+      return { ok: true, sound: 'hit' };
+    }
 
     // Passive: basic splash
     for (const p of getPassivesByHook(state, 'basic_splash')) {
@@ -1435,7 +1572,7 @@ export function clickTile(state: GameState, row: number, col: number): ActionRes
       shatterAdjacentTile(state, row, col);
       const extraMp = getRarityMeta(killChains[0].inst.rarity).rank >= 4 ? 2 : 1;
       gainMp(state, extraMp);
-      addLog(state, `被动【斩杀连动】触发：不触发怪物回合，震开邻板并回 +${extraMp} 魔力！`, 'skill');
+      addLog(state, `被动【斩杀连动】触发：跳过其余怪物回合，震开邻板并回 +${extraMp} 魔力！`, 'skill');
     } else {
       advanceRound(state);
     }
@@ -1621,6 +1758,8 @@ export function castActiveSkill(
 
     const tile = state.grid[targetRow][targetCol];
     state.player.mp -= tpl.cost;
+    // Set cooldown BEFORE damage resolution so "迅捷" kill-cooldown reduction/reset applies to this skill too!
+    eq.currentCd = tpl.cooldown;
 
     const wasHidden = !tile.revealed;
     if (wasHidden) {
@@ -1629,7 +1768,6 @@ export function castActiveSkill(
 
     // If blind-cast hit a covered tile with NO monster underneath: tile is flipped, skill misses, turn ends!
     if (tile.content !== 'monster' || !tile.monster || tile.monster.hp <= 0) {
-      eq.currentCd = tpl.cooldown;
       addFloat(state, targetRow, targetCol, '未命中怪', '#a99881');
       addLog(
         state,
@@ -1676,11 +1814,11 @@ export function castActiveSkill(
     if (eff.burnStacks) m.status.burn += eff.burnStacks;
     if (eff.poisonStacks) m.status.poison += Math.round(eff.poisonStacks * rm.flatBonus);
 
-    const res = damageMonster(state, tile, rawDmg, 'skill', eff.pierce ?? 'none');
+    const mName = m.name;
+    const res = damageMonster(state, tile, rawDmg, 'skill', eff.pierce ?? 'none', wasHidden);
     if (wasHidden && !res.killed && tile.monster) {
-      // Ambush rule: hitting a hidden monster with a skill prevents it from attacking this turn!
+      // Player Ambush rule: hitting a hidden monster (scouted or blind-cast) deals 2x damage and prevents counterattack this turn!
       tile.monster.ambushedThisTurn = true;
-      addFloat(state, targetRow, targetCol, '🎯偷袭免反击!', '#72efdd');
     }
 
     if (eff.healFlat) {
@@ -1691,7 +1829,7 @@ export function castActiveSkill(
     }
     addLog(
       state,
-      `${wasHidden ? '🎯 盲打偷袭！' : ''}释放【${rm.shortName}·${tpl.icon}${tpl.name}】对 ${m.name} 造成 ${res.dealt} 点伤害${wasHidden && !res.killed ? '（本回合不反击！）' : '！'}`,
+      `${wasHidden ? '🎯 【玩家偷袭·双倍伤害】' : ''}释放【${rm.shortName}·${tpl.icon}${tpl.name}】对 ${mName} 造成 ${res.dealt} 点${wasHidden ? '双倍偷袭' : ''}伤害${wasHidden && !res.killed ? '（本回合不反击！）' : '！'}`,
       'skill'
     );
 
@@ -1708,6 +1846,7 @@ export function castActiveSkill(
       return { ok: false, sound: 'locked', message: '目标超出技能范围' };
     }
     state.player.mp -= tpl.cost;
+    eq.currentCd = tpl.cooldown;
 
     if (eff.mode === 'scan_2x2') {
       // Clamp top-left so edge clicks still scan a full 2x2 block!
@@ -1756,13 +1895,17 @@ export function castActiveSkill(
       const wasHidden = !t.revealed;
       if (wasHidden) revealTileInternal(state, t, true);
       if (t.content === 'monster' && t.monster && t.monster.hp > 0) {
+        const mobName = t.monster.name;
         const dmg = Math.round((eff.baseFlat ?? 3) * rm.flatBonus);
-        const res = damageMonster(state, t, dmg, 'skill', eff.pierce ?? 'half');
+        const res = damageMonster(state, t, dmg, 'skill', eff.pierce ?? 'half', wasHidden);
         if (wasHidden && !res.killed && t.monster) {
           t.monster.ambushedThisTurn = true;
-          addFloat(state, targetRow, targetCol, '⛏️偷袭免反击!', '#72efdd');
         }
-        addLog(state, `⛏️ 【破石飞镐】翻开并击中 ${t.monster?.name ?? '怪物'} 造成 ${res.dealt} 伤害（本回合不反击）！`, 'skill');
+        addLog(
+          state,
+          `⛏️ 【破石飞镐${wasHidden ? '·双倍偷袭' : ''}】翻开并击中 ${mobName} 造成 ${res.dealt} 点伤害${wasHidden && !res.killed ? '（本回合不反击！）' : '！'}`,
+          'skill'
+        );
       } else {
         addLog(state, `⛏️ 【破石飞镐】安全翻开了 (${targetRow + 1},${targetCol + 1}) 石板。`, 'skill');
       }
@@ -1788,18 +1931,19 @@ export function castActiveSkill(
           if (eff.burnStacks) t.monster.status.burn += eff.burnStacks;
           if (eff.poisonStacks) t.monster.status.poison += Math.round(eff.poisonStacks * rm.flatBonus);
           if (eff.armorBreakTurns) t.monster.status.armorBreak = Math.max(t.monster.status.armorBreak, eff.armorBreakTurns);
-          const res = damageMonster(state, t, rawDmg, 'skill', eff.pierce ?? 'half');
+          const res = damageMonster(state, t, rawDmg, 'skill', eff.pierce ?? 'half', wasHidden);
           if (wasHidden && !res.killed && t.monster) {
             t.monster.ambushedThisTurn = true;
           }
           hits++;
         }
       }
-      addLog(state, `释放【${rm.shortName}·${tpl.icon}${tpl.name}】轰击十字区域，命中 ${hits} 只怪物（偷袭翻出怪本回合不反击）！`, 'skill');
+      addLog(state, `释放【${rm.shortName}·${tpl.icon}${tpl.name}】轰击十字区域，命中 ${hits} 只怪物（未翻出潜怪触发双倍偷袭且本回合不反击）！`, 'skill');
     }
   } else {
     // Non-targeted AOE, Self-Buff, or Neutral Scouting/Utility (always consumes 1 turn!)
     state.player.mp -= tpl.cost;
+    eq.currentCd = tpl.cooldown;
     if (eff.selfHpCost) state.player.hp -= eff.selfHpCost;
 
     if (eff.mode === 'scout_boss') {
@@ -1907,9 +2051,6 @@ export function castActiveSkill(
       }
     }
   }
-
-  // Put this active skill on cooldown!
-  eq.currentCd = tpl.cooldown;
 
   if (consumedSpellBonus && spellBonus > 0) state.player.nextSpellBonus = 0;
   if (eff.isHealOrShield) triggerHealSmitePassives(state);

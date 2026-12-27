@@ -496,12 +496,15 @@ export class TempleApp {
       else if (tile.scoutMark === 'scan_danger') scoutBadgeHtml = `<span class="scout-badge scout-b-danger">⚠️藏怪</span>`;
       else if (tile.scoutMark === 'scan_safe') scoutBadgeHtml = `<span class="scout-badge scout-b-safe">✓安全</span>`;
 
+      const isScoutedMob = tile.scoutMark === 'monster' || tile.scoutMark === 'boss';
       const title = isValidTarget
-        ? '可盲打偷袭/侦测此未翻石板！若下方藏怪将直接受伤且本回合不反击'
+        ? '可对未翻石板释放技能触发【玩家偷袭】：若下方藏怪将造成双倍伤害且本回合不反击！'
         : isLocked
           ? '被相邻未冻结的怪物封锁，请先清除或冰冻怪物！'
           : isReachable
-            ? '点击翻开石板（耗1回合，+1魔力；翻出怪当回合立刻攻击）'
+            ? isScoutedMob
+              ? '已探查出怪物位置！直接翻开即可触发【玩家偷袭】，造成双倍伤害且怪物本回合不反击！'
+              : '点击翻开石板（耗1回合，+1魔力；盲翻出未探查怪物将遭【怪物偷袭】承受双倍伤害！）'
             : '距离过远，请先翻开相邻石板逐步探索过去';
       return `
         <button class="tile covered ${stateClass} ${scoutClass} ${isValidTarget ? 'target-valid' : ''}"
@@ -988,7 +991,7 @@ export class TempleApp {
       .join('');
 
     // Fixed-height status/notice bar placed BELOW the dungeon board so the board NEVER jumps!
-    let bottomStatusHtml = `<div class="board-status-idle">按 <strong>Q/W/E/R</strong> 施放技能（均耗1回合 · 可盲打未翻板偷袭免反击） · <strong>B</strong> 技能背包 · 清光全层怪物自动翻开剩余地板</div>`;
+    let bottomStatusHtml = `<div class="board-status-idle">普攻同步交锋 · 技能先手结算 · 盲翻藏怪遭<strong>双倍偷袭</strong> · 探查翻开/技能盲打触发<strong>玩家双倍偷袭</strong> · <strong>B</strong> 技能背包</div>`;
     if (this.armedSlotIndex !== null) {
       const eq = state.player.activeSkills[this.armedSlotIndex];
       if (eq) {
@@ -996,7 +999,7 @@ export class TempleApp {
         const rangeHint = tpl.active?.isRanged ? '全图远程（无视距离与深坑）' : '近战范围（已连通怪或相邻未翻板）';
         bottomStatusHtml = `
           <div class="target-banner-bottom">
-            <span>🎯 [${ACTIVE_HOTKEYS[this.armedSlotIndex]}] 【${tpl.name}】${rangeHint}：点击青框目标释放（盲打中怪本回合不反击！Esc 取消）</span>
+            <span>🎯 [${ACTIVE_HOTKEYS[this.armedSlotIndex]}] 【${tpl.name}】${rangeHint}：点击青框目标释放（打中未翻潜怪触发双倍偷袭且免反击！Esc 取消）</span>
             <button id="cancelArmedBtn" class="btn-ghost">取消</button>
           </div>
         `;

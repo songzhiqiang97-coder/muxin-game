@@ -168,6 +168,39 @@ export function computeAtkFormula(
   return { ratio, flat, text: `${ratio}倍攻击 + ${flat}` };
 }
 
+/** Neutral passive "探查" (np_monster_eye): hidden regular mobs revealed per floor by rarity */
+export const PROBE_REVEAL_COUNTS: Record<RarityId, number> = {
+  white: 2,
+  green: 4,
+  blue: 6,
+  purple: 9,
+  yellow: 14,
+  red: 20,
+};
+
+/** Neutral passive "迅捷" (np_quick_cd): kill threshold and CD reduction by rarity */
+export const SWIFT_CD_RULES: Record<
+  RarityId,
+  { killsNeeded: number; cdReduce: number; resetAll?: boolean }
+> = {
+  white: { killsNeeded: 3, cdReduce: 1 },
+  green: { killsNeeded: 2, cdReduce: 1 },
+  blue: { killsNeeded: 1, cdReduce: 1 },
+  purple: { killsNeeded: 1, cdReduce: 2 },
+  yellow: { killsNeeded: 1, cdReduce: 3 },
+  red: { killsNeeded: 1, cdReduce: 999, resetAll: true },
+};
+
+/** Neutral passive "感知" (np_danger_sense): extra blank-tile monster distance clue chance (%) */
+export const SENSE_CLUE_BONUS_PCT: Record<RarityId, number> = {
+  white: 10,
+  green: 20,
+  blue: 30,
+  purple: 40,
+  yellow: 50,
+  red: 75,
+};
+
 function defaultCooldownFor(
   cost: number,
   active: ActiveSkillEffect,
@@ -207,8 +240,9 @@ function makeActive(
       active.canBlindCast ??
       (targetType === 'monster' || targetType === 'any_tile'),
   };
+  // Global active skill cooldown baseline: all active skills +3 turns!
   const cooldown =
-    extra?.cooldown ?? defaultCooldownFor(cost, normalizedActive, extra?.isStarter, extra?.minRarity);
+    (extra?.cooldown ?? defaultCooldownFor(cost, normalizedActive, extra?.isStarter, extra?.minRarity)) + 3;
   return {
     id,
     roleId,
@@ -261,7 +295,7 @@ const SKILL_LIST: FullSkillTemplate[] = [
   makeActive(
     'w_slash', 'warrior', '破阵斩', '初始近战', '⚔️', 3, 'monster', true,
     { mode: 'single_dmg', baseFlat: 4, ratioScale: 1.0, pierce: 'none', isRanged: false },
-    (r) => `近战剑术（可盲劈相邻未翻板）：造成（${computeAtkFormula(r, 4, 1.0).text}）物理伤害；盲劈命中怪时该怪本回合不反击。`,
+    (r) => `近战剑术（可盲劈相邻未翻板触发双倍偷袭）：造成（${computeAtkFormula(r, 4, 1.0).text}）物理伤害；偷袭命中怪时伤害翻倍且本回合不反击。`,
     { isStarter: true }
   ),
   makeActive(
@@ -365,7 +399,7 @@ const SKILL_LIST: FullSkillTemplate[] = [
   makeActive(
     'm_arcane_bolt', 'mage', '奥术飞弹', '初始远程', '✨', 3, 'monster', true,
     { mode: 'single_dmg', baseFlat: 5, ratioScale: 1.0, pierce: 'half', isRanged: true },
-    (r) => `远程法术（无视距离 · 可盲打任意未翻板）：穿透50%防御造成（${computeAtkFormula(r, 5, 1.0).text}）伤害。`,
+    (r) => `远程法术（无视距离 · 盲打任意未翻板触发双倍偷袭）：穿透50%防御造成（${computeAtkFormula(r, 5, 1.0).text}）伤害。`,
     { isStarter: true }
   ),
   makeActive(
@@ -568,8 +602,8 @@ const SKILL_LIST: FullSkillTemplate[] = [
     { mode: 'scout_boss', isRanged: true },
     (r) =>
       getRarityMeta(r).rank >= 4
-        ? `中立探查：直接锁定并精准标记本层守关 Boss 格，同时附赠 +10 护盾！`
-        : `中立探查：立刻感应并标记本层守关 Boss 所在的未翻石板（👑标记），方便直奔或绕开！`,
+        ? `中立探查：精准标记本层守关 Boss 格（直接翻开或技能攻击均可双倍偷袭！），并附赠 +10 护盾！`
+        : `中立探查：感应并标记本层守关 Boss 所在石板（👑标记，直接翻开或技能攻击均可触发双倍偷袭！）`,
     { cooldown: 4 }
   ),
   makeActive(
@@ -607,41 +641,43 @@ const SKILL_LIST: FullSkillTemplate[] = [
   makeActive(
     'n_safe_pickaxe', 'neutral', '破石飞镐', '中立探查', '⛏️', 2, 'any_tile', true,
     { mode: 'safe_pickaxe', isRanged: true, baseFlat: 3, pierce: 'half' },
-    (r) => `中立远程：隔空翻开全图任意 1 块未翻石板；若下方藏怪则造成 ${Math.round(3 * getRarityMeta(r).flatBonus)} 伤害且本回合不反击！`,
+    (r) => `中立远程：隔空翻开全图任意 1 块未翻石板；若下方藏怪则触发双倍偷袭造成 ${Math.round(3 * getRarityMeta(r).flatBonus) * 2} 伤害且本回合不反击！`,
     { cooldown: 2 }
   ),
 
   // Neutral 6 Passives
   makePassive(
-    'np_monster_eye', 'neutral', '猎手直觉', '中立探查被动', '👁️',
-    { hook: 'reveal_hidden_mobs', baseValue: 3 },
+    'np_monster_eye', 'neutral', '探查', '中立探查被动', '👁️',
+    { hook: 'reveal_hidden_mobs', baseValue: 2 },
+    (r) =>
+      `每进入新楼层，自动标记出 ${PROBE_REVEAL_COUNTS[r]} 个未翻开小怪的位置（👁️潜怪预警，直接翻开或用技能均可触发双倍偷袭）！`
+  ),
+  makePassive(
+    'np_quick_cd', 'neutral', '迅捷', '中立战术被动', '⏱️',
+    { hook: 'kill_cd_reduce', baseValue: 1 },
     (r) => {
-      const n = getRarityMeta(r).rank >= 4 ? 5 : getRarityMeta(r).rank >= 2 ? 4 : 3;
-      return `每进入新楼层，自动在棋盘上标记出 ${n} 个未翻开小怪的位置（👁️潜怪预警，可直接绕路或盲打偷袭）！`;
+      const rule = SWIFT_CD_RULES[r];
+      if (rule.resetAll) return `每击杀 1 只怪物时，所有主动技能立刻刷新冷却！`;
+      return `每击杀 ${rule.killsNeeded} 只怪物时，所有冷却中的主动技能冷却时间 -${rule.cdReduce} 回合！`;
     }
   ),
   makePassive(
-    'np_quick_cd', 'neutral', '迅捷律动', '中立战术被动', '⏱️',
-    { hook: 'kill_cd_reduce', baseValue: 1 },
-    (r) => `每次击杀怪物时，所有冷却中的主动技能冷却时间 -${getRarityMeta(r).rank >= 4 ? 2 : 1} 回合！`
-  ),
-  makePassive(
-    'np_spring_blessing', 'neutral', '泉水共鸣', '中立运营被动', '💧',
+    'np_spring_blessing', 'neutral', '回复', '中立运营被动', '💧',
     { hook: 'spring_boost', baseValue: 6 },
     (r) => `饮用圣泉与进入新楼层时，额外多回复 +${Math.round(6 * getRarityMeta(r).utilityMult)} 点生命与 +1 魔力。`
   ),
   makePassive(
-    'np_treasure_hunter', 'neutral', '遗迹博学者', '中立运营被动', '📚',
+    'np_treasure_hunter', 'neutral', '博学', '中立运营被动', '📚',
     { hook: 'xp_percent', baseValue: 20 },
     (r) => `获得的所有探索经验额外提升 +${Math.round(20 * getRarityMeta(r).utilityMult)}%（加速升级三选一！）。`
   ),
   makePassive(
-    'np_danger_sense', 'neutral', '符文共鸣眼', '中立探查被动', '🔮',
-    { hook: 'extra_clues', baseValue: 30 },
-    (r) => `空白地板浮现怪物距离提示的概率额外提升 +${Math.min(50, Math.round(30 * getRarityMeta(r).utilityMult))}%！`
+    'np_danger_sense', 'neutral', '感知', '中立探查被动', '🔮',
+    { hook: 'extra_clues', baseValue: 10 },
+    (r) => `空白地板浮现怪物距离提示的概率额外提升 +${SENSE_CLUE_BONUS_PCT[r]}%！`
   ),
   makePassive(
-    'np_stone_heart', 'neutral', '坚韧之心', '中立生存被动', '🪨',
+    'np_stone_heart', 'neutral', '坚韧', '中立生存被动', '🪨',
     { hook: 'floor_vitality', baseValue: 5 },
     (r) => `每进入新楼层，永久增加 +${Math.round(5 * getRarityMeta(r).utilityMult)} 生命上限并回复等量生命。`
   ),

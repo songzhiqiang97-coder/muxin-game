@@ -60,6 +60,7 @@ export interface MonsterEntity {
   epReward: number;
   dropsKey?: boolean;
   ambushedThisTurn?: boolean; // Hit by a skill while hidden -> skips attacking on the reveal turn!
+  actedThisTurn?: boolean; // Already traded blows simultaneously during player's basic attack this turn
   status: MonsterStatus;
 }
 
@@ -215,6 +216,7 @@ export interface PlayerState {
   iceBarrierTurns: number;
   nextSpellBonus: number;
   immortalShieldReady: boolean;
+  swiftKillCounter?: number; // Tracks cumulative kills for Neutral passive "迅捷" (white: every 3, green: every 2)
 }
 
 export interface CombatLogEntry {
