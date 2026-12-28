@@ -31,16 +31,18 @@ import {
 import { evaluateCraftGrid, getActiveMainHandItem, ITEM_META } from '../core/items';
 import type { Game2State, ItemStack } from '../core/types';
 import {
+  AUTO_SAVE_INTERVAL_SEC,
   formatKeyCodeLabel,
   game2SaveStore,
   type Game2Keybindings,
+  type Game2SaveSlotEntry,
   type Game2Settings,
 } from '../save/SaveStore';
 import { computeCamera, renderGame2Canvas } from './canvasRenderer';
 import { ITEM_SVG, renderSurvivorPaperDollSvg } from './sprites';
 
 type ScreenMode = 'menu' | 'playing';
-type SubModal = 'none' | 'settings' | 'guide' | 'confirm_reset';
+type SubModal = 'none' | 'settings' | 'guide' | 'confirm_reset' | 'load_slots' | 'save_slots';
 type RebindTarget =
   | { kind: 'action'; field: Exclude<keyof Game2Keybindings, 'hotbar'>; label: string }
   | { kind: 'hotbar'; index: number; label: string };
@@ -74,6 +76,8 @@ export class DoomsdayApp {
   private lastFrameMs = performance.now();
   private lastHudSyncMs = 0;
   private lastSaveMs = 0;
+  private autoSaveAccumSec = 0;
+  private pendingOverwriteSlot: number | null = null;
 
   private screenMode: ScreenMode = 'menu';
   private paused = false;
@@ -186,8 +190,33 @@ export class DoomsdayApp {
     this.chestOpen = false;
     this.subModal = 'none';
     this.rebinding = null;
+    this.pendingOverwriteSlot = null;
+    this.autoSaveAccumSec = 0;
     this.clearMovementInput();
     this.persist();
+    this.syncAllUi();
+  }
+
+  private loadFromSlot(kind: 'auto' | 'manual', slotIndex: number): void {
+    const loaded = game2SaveStore.loadSlotState(kind, slotIndex);
+    if (!loaded) {
+      this.showToast('⚠️ 该存档槽为空或已损坏');
+      return;
+    }
+    this.unlockAudio();
+    this.state = loaded;
+    this.screenMode = 'playing';
+    this.paused = false;
+    this.bagOpen = false;
+    this.chestOpen = false;
+    this.subModal = 'none';
+    this.rebinding = null;
+    this.pendingOverwriteSlot = null;
+    this.autoSaveAccumSec = 0;
+    this.clearMovementInput();
+    this.persist();
+    const label = kind === 'auto' ? `自动存档 ${slotIndex + 1}` : `手动存档 ${slotIndex + 1}`;
+    this.showToast(`📂 已读取「${label}」（第 ${loaded.day} 天）`);
     this.syncAllUi();
   }
 
@@ -203,6 +232,7 @@ export class DoomsdayApp {
     this.chestOpen = false;
     this.subModal = 'none';
     this.rebinding = null;
+    this.pendingOverwriteSlot = null;
     this.clearMovementInput();
     this.syncAllUi();
   }
@@ -520,6 +550,13 @@ export class DoomsdayApp {
     window.addEventListener('blur', () => {
       this.clearMovementInput();
     });
+
+    // Page close / refresh saves ONLY to "继续游戏" (never triggers the 10-min Auto-Save slots!)
+    window.addEventListener('beforeunload', () => {
+      if (this.screenMode === 'playing' && this.state.status === 'playing') {
+        this.persist();
+      }
+    });
   }
 
   private flushPendingSounds(): void {
@@ -542,6 +579,16 @@ export class DoomsdayApp {
         this.bagOpen || this.chestOpen ? { up: false, down: false, left: false, right: false } : this.input
       );
       this.flushPendingSounds();
+
+      // 10-minute rolling Auto-Save (only while actively playing; never on menu exit or tab close!)
+      if (this.state.status === 'playing') {
+        this.autoSaveAccumSec += dt;
+        if (this.autoSaveAccumSec >= AUTO_SAVE_INTERVAL_SEC) {
+          this.autoSaveAccumSec -= AUTO_SAVE_INTERVAL_SEC;
+          game2SaveStore.pushAutoSave(this.state, formatCycleClock(this.state).phase);
+          this.showToast('🕒 已自动存档（每 10 分钟保留最近 2 次）');
+        }
+      }
 
       // Update Hold-F (2.0s) skip night timer while sleeping
       if (this.interactHeld && this.state.player.isSleeping && !this.interactHoldTriggered) {
@@ -790,8 +837,11 @@ export class DoomsdayApp {
       topbar.querySelector('#g2BagBtn')?.addEventListener('click', () => this.toggleBackpack());
       topbar.querySelector('#g2PauseBtn')?.addEventListener('click', () => this.togglePause());
       topbar.querySelector('#g2SaveBtn')?.addEventListener('click', () => {
-        this.persist();
-        this.showToast('💾 存档已保存');
+        if (this.state.status !== 'playing') return;
+        this.clearMovementInput();
+        this.pendingOverwriteSlot = null;
+        this.subModal = 'save_slots';
+        this.syncModal();
       });
       topbar.querySelector('#g2ResetBtn')?.addEventListener('click', () => this.requestReset('ingame'));
     }
@@ -1028,12 +1078,126 @@ export class DoomsdayApp {
     `;
   }
 
+  private renderSlotRowHtml(
+    entry: Game2SaveSlotEntry | null,
+    kind: 'auto' | 'manual',
+    index: number,
+    mode: 'load' | 'save'
+  ): string {
+    const label = kind === 'auto' ? `自动存档 ${index + 1}` : `手动存档 ${index + 1}`;
+    const badge =
+      kind === 'auto'
+        ? index === 0 && entry
+          ? '<span class="g2-slot-tag auto">最新</span>'
+          : '<span class="g2-slot-tag auto">自动</span>'
+        : '<span class="g2-slot-tag manual">手动</span>';
+
+    if (!entry) {
+      return `
+        <div class="g2-save-slot empty">
+          <div class="g2-save-slot-info">
+            <div class="g2-save-slot-title">${label} ${badge}</div>
+            <div class="g2-save-slot-meta">空存档槽</div>
+          </div>
+          <div class="g2-save-slot-actions">
+            ${
+              mode === 'save'
+                ? `<button class="g2-btn primary" data-save-slot="${index}">💾 存入此槽</button>`
+                : `<button class="g2-btn" disabled>空</button>`
+            }
+          </div>
+        </div>
+      `;
+    }
+
+    const confirmingOverwrite = mode === 'save' && this.pendingOverwriteSlot === index;
+    return `
+      <div class="g2-save-slot">
+        <div class="g2-save-slot-info">
+          <div class="g2-save-slot-title">${label} ${badge}</div>
+          <div class="g2-save-slot-meta">
+            第 <strong>${entry.day}</strong> 天 · ${entry.phase} ｜ 击杀 <strong>${entry.kills}</strong> ｜ 生命 ${entry.hp}/${entry.maxHp} ｜ 房门 ${entry.doorDurability}/${entry.doorMaxDurability}
+          </div>
+          <div class="g2-save-slot-time">存档时间：${entry.savedAt}</div>
+        </div>
+        <div class="g2-save-slot-actions">
+          ${
+            mode === 'load'
+              ? `<button class="g2-btn primary" data-load-kind="${kind}" data-load-idx="${index}">▶️ 读取</button>
+                 ${kind === 'manual' ? `<button class="g2-btn" data-del-slot="${index}" title="删除该手动存档">🗑️</button>` : ''}`
+              : confirmingOverwrite
+              ? `<button class="g2-btn danger-btn" data-confirm-overwrite="${index}">确认覆盖</button>
+                 <button class="g2-btn" data-cancel-overwrite="1">取消</button>`
+              : `<button class="g2-btn" data-overwrite-slot="${index}">📝 覆盖存档</button>`
+          }
+        </div>
+      </div>
+    `;
+  }
+
+  private renderLoadSlotsModalHtml(): string {
+    const autoSlots = game2SaveStore.listAutoSlots();
+    const manualSlots = game2SaveStore.listManualSlots();
+    return `
+      <div class="mc-backdrop" id="g2LoadSlotsBackdrop">
+        <div class="g2-panel-modal">
+          <div class="mc-win-head">
+            <div>
+              <div class="mc-win-title">📂 读取存档（共 7 个栏位）</div>
+              <div class="mc-win-sub">2 个 10 分钟滚动自动存档位 + 5 个手动存档位</div>
+            </div>
+            <button id="g2CloseSubModal" class="g2-btn">返回</button>
+          </div>
+
+          <div class="g2-settings-section">
+            <div class="g2-sec-title">🕒 自动存档位（每 10 分钟自动保存，保留最近 2 次）</div>
+            <div class="g2-save-list">
+              ${autoSlots.map((e, idx) => this.renderSlotRowHtml(e, 'auto', idx, 'load')).join('')}
+            </div>
+          </div>
+
+          <div class="g2-settings-section">
+            <div class="g2-sec-title">💾 手动存档位（5 格）</div>
+            <div class="g2-save-list">
+              ${manualSlots.map((e, idx) => this.renderSlotRowHtml(e, 'manual', idx, 'load')).join('')}
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  private renderSaveSlotsModalHtml(): string {
+    const manualSlots = game2SaveStore.listManualSlots();
+    const clk = formatCycleClock(this.state);
+    return `
+      <div class="mc-backdrop" id="g2SaveSlotsBackdrop">
+        <div class="g2-panel-modal">
+          <div class="mc-win-head">
+            <div>
+              <div class="mc-win-title">💾 手动存档（5 个栏位）</div>
+              <div class="mc-win-sub">当前进度：第 ${this.state.day} 天 · ${clk.phase} · 击杀 ${this.state.kills} · 生命 ${Math.ceil(this.state.player.hp)}/${this.state.player.maxHp}</div>
+            </div>
+            <button id="g2CloseSubModal" class="g2-btn">返回游戏</button>
+          </div>
+
+          <div class="g2-settings-section">
+            <div class="g2-sec-title">选择空存档槽存入，或覆盖已有手动存档</div>
+            <div class="g2-save-list">
+              ${manualSlots.map((e, idx) => this.renderSlotRowHtml(e, 'manual', idx, 'save')).join('')}
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
   private renderMainMenuHtml(): string {
     const saved = game2SaveStore.loadSolo();
     const hasSave = saved.activeRun !== null;
     const subInfo = hasSave
-      ? `上次存档：第 ${saved.activeRun!.day} 天 · 击杀 ${saved.activeRun!.kills} 只丧尸`
-      : '暂无进行中存档 · 点击「重新开始」踏入末日新手村';
+      ? `上次未结束对局：第 ${saved.activeRun!.day} 天 · 击杀 ${saved.activeRun!.kills} 只丧尸`
+      : '暂无进行中对局 · 点击「开始游戏」踏入末日新手村';
 
     return `
       <div class="g2-menu-backdrop">
@@ -1045,7 +1209,8 @@ export class DoomsdayApp {
 
           <div class="g2-menu-btns">
             <button id="g2MenuContinueBtn" class="g2-menu-btn primary" ${hasSave ? '' : 'disabled'}>▶️ 继续游戏</button>
-            <button id="g2MenuRestartBtn" class="g2-menu-btn">🔄 重新开始</button>
+            <button id="g2MenuStartBtn" class="g2-menu-btn">🎮 开始游戏</button>
+            <button id="g2MenuLoadBtn" class="g2-menu-btn">📂 读取存档</button>
             <button id="g2MenuSettingsBtn" class="g2-menu-btn">⚙️ 游戏设置</button>
             <button id="g2MenuGuideBtn" class="g2-menu-btn">📖 游戏说明</button>
           </div>
@@ -1062,7 +1227,8 @@ export class DoomsdayApp {
           <div class="g2-menu-sub">第 ${this.state.day} 天 · 击杀 ${this.state.kills} 只丧尸</div>
           <div class="g2-menu-btns">
             <button id="g2PauseResumeBtn" class="g2-menu-btn primary">▶️ 继续游戏</button>
-            <button id="g2PauseSaveBtn" class="g2-menu-btn">💾 立即存档</button>
+            <button id="g2PauseSaveBtn" class="g2-menu-btn">💾 手动存档</button>
+            <button id="g2PauseLoadBtn" class="g2-menu-btn">📂 读取存档</button>
             <button id="g2PauseSettingsBtn" class="g2-menu-btn">⚙️ 游戏设置</button>
             <button id="g2PauseGuideBtn" class="g2-menu-btn">📖 游戏说明</button>
             <button id="g2PauseMainMenuBtn" class="g2-menu-btn">🏠 返回主菜单</button>
@@ -1118,11 +1284,87 @@ export class DoomsdayApp {
       return;
     }
 
+    if (this.subModal === 'load_slots') {
+      modalSlot.innerHTML = this.renderLoadSlotsModalHtml();
+      const close = () => {
+        this.subModal = 'none';
+        this.syncModal();
+      };
+      modalSlot.querySelector('#g2CloseSubModal')?.addEventListener('click', close);
+      modalSlot.querySelector('#g2LoadSlotsBackdrop')?.addEventListener('click', (e) => {
+        if (e.target === e.currentTarget) close();
+      });
+      modalSlot.querySelectorAll<HTMLButtonElement>('[data-load-kind]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const kind = btn.dataset.loadKind as 'auto' | 'manual';
+          const idx = Number(btn.dataset.loadIdx);
+          this.loadFromSlot(kind, idx);
+        });
+      });
+      modalSlot.querySelectorAll<HTMLButtonElement>('[data-del-slot]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const idx = Number(btn.dataset.delSlot);
+          game2SaveStore.deleteManualSlot(idx);
+          this.showToast(`🗑️ 已清空手动存档 ${idx + 1}`);
+          this.syncModal();
+        });
+      });
+      return;
+    }
+
+    if (this.subModal === 'save_slots') {
+      modalSlot.innerHTML = this.renderSaveSlotsModalHtml();
+      const close = () => {
+        this.pendingOverwriteSlot = null;
+        this.subModal = 'none';
+        this.syncModal();
+      };
+      modalSlot.querySelector('#g2CloseSubModal')?.addEventListener('click', close);
+      modalSlot.querySelector('#g2SaveSlotsBackdrop')?.addEventListener('click', (e) => {
+        if (e.target === e.currentTarget) close();
+      });
+      modalSlot.querySelectorAll<HTMLButtonElement>('[data-save-slot]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const idx = Number(btn.dataset.saveSlot);
+          game2SaveStore.saveManualSlot(idx, this.state, formatCycleClock(this.state).phase);
+          this.persist();
+          this.pendingOverwriteSlot = null;
+          this.showToast(`💾 已存入手动存档 ${idx + 1}`);
+          this.syncModal();
+        });
+      });
+      modalSlot.querySelectorAll<HTMLButtonElement>('[data-overwrite-slot]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          this.pendingOverwriteSlot = Number(btn.dataset.overwriteSlot);
+          this.syncModal();
+        });
+      });
+      modalSlot.querySelectorAll<HTMLButtonElement>('[data-confirm-overwrite]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const idx = Number(btn.dataset.confirmOverwrite);
+          game2SaveStore.saveManualSlot(idx, this.state, formatCycleClock(this.state).phase);
+          this.persist();
+          this.pendingOverwriteSlot = null;
+          this.showToast(`💾 已覆盖手动存档 ${idx + 1}`);
+          this.syncModal();
+        });
+      });
+      modalSlot.querySelector('[data-cancel-overwrite]')?.addEventListener('click', () => {
+        this.pendingOverwriteSlot = null;
+        this.syncModal();
+      });
+      return;
+    }
+
     // Main Menu
     if (this.screenMode === 'menu') {
       modalSlot.innerHTML = this.renderMainMenuHtml();
       modalSlot.querySelector('#g2MenuContinueBtn')?.addEventListener('click', () => this.continueGame());
-      modalSlot.querySelector('#g2MenuRestartBtn')?.addEventListener('click', () => this.requestReset('menu'));
+      modalSlot.querySelector('#g2MenuStartBtn')?.addEventListener('click', () => this.requestReset('menu'));
+      modalSlot.querySelector('#g2MenuLoadBtn')?.addEventListener('click', () => {
+        this.subModal = 'load_slots';
+        this.syncModal();
+      });
       modalSlot.querySelector('#g2MenuSettingsBtn')?.addEventListener('click', () => {
         this.subModal = 'settings';
         this.syncModal();
@@ -1167,8 +1409,13 @@ export class DoomsdayApp {
       modalSlot.innerHTML = this.renderPauseMenuHtml();
       modalSlot.querySelector('#g2PauseResumeBtn')?.addEventListener('click', () => this.togglePause());
       modalSlot.querySelector('#g2PauseSaveBtn')?.addEventListener('click', () => {
-        this.persist();
-        this.showToast('💾 存档已保存');
+        this.pendingOverwriteSlot = null;
+        this.subModal = 'save_slots';
+        this.syncModal();
+      });
+      modalSlot.querySelector('#g2PauseLoadBtn')?.addEventListener('click', () => {
+        this.subModal = 'load_slots';
+        this.syncModal();
       });
       modalSlot.querySelector('#g2PauseSettingsBtn')?.addEventListener('click', () => {
         this.subModal = 'settings';
@@ -1179,9 +1426,11 @@ export class DoomsdayApp {
         this.syncModal();
       });
       modalSlot.querySelector('#g2PauseMainMenuBtn')?.addEventListener('click', () => {
+        // Returning to Main Menu saves ONLY to "继续游戏", NEVER triggers Auto-Save!
         this.persist();
         this.paused = false;
         this.bagOpen = false;
+        this.chestOpen = false;
         this.screenMode = 'menu';
         this.syncAllUi();
       });
