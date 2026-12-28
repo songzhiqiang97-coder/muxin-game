@@ -50,25 +50,10 @@ function findPlayerHouse(state: Game2State): VillageHouse | null {
   return null;
 }
 
-function isRoomVisibleToPlayer(state: Game2State, activeHouse: VillageHouse | null, hs: VillageHouse, room: HouseRoom): boolean {
-  if (room.kind === 'balcony') return true;
-  if (!activeHouse || activeHouse.id !== hs.id) return false;
-
-  const { x: px, y: py } = state.player;
-  if (pointInRoom(room, px, py, 4)) return true;
-
-  // Check line of sight to center + 4 inner-quarter points of this room
-  const insetX = Math.min(22, room.w * 0.25);
-  const insetY = Math.min(22, room.h * 0.25);
-  const samples: Array<[number, number]> = [
-    [room.x + room.w / 2, room.y + room.h / 2],
-    [room.x + insetX, room.y + insetY],
-    [room.x + room.w - insetX, room.y + insetY],
-    [room.x + insetX, room.y + room.h - insetY],
-    [room.x + room.w - insetX, room.y + room.h - insetY],
-  ];
-  for (const [sx, sy] of samples) {
-    if (hasWallLineOfSight(state, px, py, sx, sy)) return true;
+function pointInHouseSuite(hs: VillageHouse, x: number, y: number, pad = 2): boolean {
+  if (x < hs.x - pad || x > hs.x + hs.w + pad || y < hs.y - pad || y > hs.y + hs.h + pad) return false;
+  for (const room of hs.rooms) {
+    if (pointInRoom(room, x, y, pad)) return true;
   }
   return false;
 }
@@ -497,18 +482,6 @@ function drawUnifiedHouseRoof(ctx: CanvasRenderingContext2D, hs: VillageHouse, a
 }
 
 /**
- * Clean dark ceiling mask over unseen interior rooms inside the house the player is currently exploring.
- */
-function drawInteriorUnseenRoomCap(ctx: CanvasRenderingContext2D, room: HouseRoom, alpha: number): void {
-  if (alpha <= 0.01) return;
-  ctx.save();
-  ctx.globalAlpha = alpha;
-  ctx.fillStyle = 'rgba(11, 16, 14, 0.96)';
-  ctx.fillRect(room.x - 4, room.y - 4, room.w + 8, room.h + 8);
-  ctx.restore();
-}
-
-/**
  * Draws the Safe House's cozy green-trimmed shelter roof when the player is outside.
  */
 function drawSafeHouseRoof(ctx: CanvasRenderingContext2D, sh: SafeHouseState, alpha: number): void {
@@ -586,16 +559,9 @@ export function renderGame2Canvas(
 
   const safeRoofAlpha = stepRoofAlpha('safehouse', inSafeHouse ? 0 : 1);
   const houseRoofAlphas = new Map<string, number>();
-  const roomCapAlphas = new Map<string, number>();
   for (const hs of state.houses) {
     const insideThisHouse = activeHouse?.id === hs.id;
     houseRoofAlphas.set(hs.id, stepRoofAlpha(`house:${hs.id}`, insideThisHouse ? 0 : 1));
-    hs.rooms.forEach((room, idx) => {
-      if (room.kind === 'balcony') return;
-      const key = `${hs.id}:${idx}`;
-      const visible = isRoomVisibleToPlayer(state, activeHouse, hs, room);
-      roomCapAlphas.set(key, stepRoofAlpha(key, visible ? 0 : 1));
-    });
   }
 
   const isCoveredByRoof = (x: number, y: number): boolean => {
@@ -603,16 +569,22 @@ export function renderGame2Canvas(
       return true;
     }
     for (const hs of state.houses) {
+      if ((houseRoofAlphas.get(hs.id) ?? 1) <= 0.55) continue;
       if (x < hs.x || x > hs.x + hs.w || y < hs.y || y > hs.y + hs.h) continue;
-      for (let i = 0; i < hs.rooms.length; i++) {
-        const room = hs.rooms[i];
+      for (const room of hs.rooms) {
         if (room.kind === 'balcony') continue;
-        if (pointInRoom(room, x, y, 0)) {
-          return (houseRoofAlphas.get(hs.id) ?? 1) > 0.55 || (roomCapAlphas.get(`${hs.id}:${i}`) ?? 1) > 0.55;
-        }
+        if (pointInRoom(room, x, y, 0)) return true;
       }
     }
     return false;
+  };
+
+  const isEntityVisible = (x: number, y: number): boolean => {
+    // Once inside a house/suite, the ENTIRE suite's rooms, drops & zombies are visible!
+    if (activeHouse && pointInHouseSuite(activeHouse, x, y, 4)) return true;
+    if (inSafeHouse && x >= sh.x && x <= sh.x + sh.w && y >= sh.y && y <= sh.y + sh.h) return true;
+    if (isCoveredByRoof(x, y)) return false;
+    return hasWallLineOfSight(state, p.x, p.y, x, y);
   };
 
   ctx.save();
@@ -854,11 +826,10 @@ export function renderGame2Canvas(
   ctx.stroke();
   ctx.restore();
 
-  // 5. Ground Loot Drops (strictly hidden behind walls OR under roofs!)
+  // 5. Ground Loot Drops (entire active suite visible when inside; hidden behind roofs/walls otherwise!)
   for (const d of state.drops) {
     if (d.x < camX - 40 || d.x > camX + width + 40 || d.y < camY - 40 || d.y > camY + height + 40) continue;
-    if (isCoveredByRoof(d.x, d.y)) continue;
-    if (!hasWallLineOfSight(state, p.x, p.y, d.x, d.y)) continue;
+    if (!isEntityVisible(d.x, d.y)) continue;
     const pulse = 0.8 + 0.2 * Math.sin(d.ageSec * 5);
     const haloR = 17;
     const iconSize = 36;
@@ -872,11 +843,10 @@ export function renderGame2Canvas(
     }
   }
 
-  // 6. Articulated Zombie Models (strictly hidden behind walls OR under roofs!)
+  // 6. Articulated Zombie Models (entire active suite visible when inside; hidden behind roofs/walls otherwise!)
   for (const z of state.zombies) {
     if (z.x < camX - 48 || z.x > camX + width + 48 || z.y < camY - 48 || z.y > camY + height + 48) continue;
-    if (isCoveredByRoof(z.x, z.y)) continue;
-    if (!hasWallLineOfSight(state, p.x, p.y, z.x, z.y)) continue;
+    if (!isEntityVisible(z.x, z.y)) continue;
     drawZombieModel(ctx, z);
   }
 
@@ -916,19 +886,9 @@ export function renderGame2Canvas(
   }
 
   // 9. SOFT INDOOR-TO-OUTDOOR FOG SHROUD (ONLY active when inside Safe House or inside a Ruined House!)
-  //    Hides everything outside behind solid walls — INCLUDING other buildings' roofs — while letting a soft sight cone peek through doorways!
+  //    Entire current suite (all rooms of activeHouse, or Safe House interior) is 100% clear with ZERO shadows;
+  //    everything OUTSIDE behind solid walls (including other houses' roofs) stays shrouded with soft doorway sight cones!
   if (isIndoors) {
-    // 9a. Unseen interior rooms inside the house you're currently exploring stay masked cleanly
-    if (activeHouse) {
-      activeHouse.rooms.forEach((room, idx) => {
-        if (room.kind === 'balcony') return;
-        const capAlpha = roomCapAlphas.get(`${activeHouse.id}:${idx}`) ?? 0;
-        if (capAlpha > 0.01) {
-          drawInteriorUnseenRoomCap(ctx, room, capAlpha);
-        }
-      });
-    }
-
     const visPoly = computeVisibilityPolygon(
       p.x,
       p.y,
@@ -940,18 +900,15 @@ export function renderGame2Canvas(
     );
 
     if (visPoly.length >= 3) {
-      // 9b. Opaque-ish dusk fog over wall-occluded exterior (completely hides outside roofs & terrain behind walls!)
-      // Always clip strictly outside the player's current convex room / Safe House interior so room corners never clip!
+      // 9a. Dusk fog clipped strictly OUTSIDE the entire active suite / Safe House interior
       ctx.save();
       ctx.beginPath();
       ctx.rect(camX - 20, camY - 20, width + 40, height + 40);
       if (inSafeHouse) {
-        ctx.rect(sh.x - 4, sh.y - 4, sh.w + 8, sh.h + 8);
+        ctx.rect(sh.x - 16, sh.y - 16, sh.w + 32, sh.h + 32);
       } else if (activeHouse) {
         for (const room of activeHouse.rooms) {
-          if (room.kind !== 'balcony' && pointInRoom(room, p.x, p.y, 4)) {
-            ctx.rect(room.x - 4, room.y - 4, room.w + 8, room.h + 8);
-          }
+          ctx.rect(room.x - 6, room.y - 6, room.w + 12, room.h + 12);
         }
       }
       ctx.clip('evenodd');
@@ -965,21 +922,8 @@ export function renderGame2Canvas(
       }
       ctx.closePath();
       ctx.fill('evenodd');
-      ctx.restore();
 
-      // 9c. Gentle radial feathering over the outdoor doorway sight cone so it melts softly into fog
-      ctx.save();
-      ctx.beginPath();
-      ctx.rect(camX - 20, camY - 20, width + 40, height + 40);
-      if (inSafeHouse) {
-        ctx.rect(sh.x - 16, sh.y - 16, sh.w + 32, sh.h + 32);
-      } else if (activeHouse) {
-        for (const room of activeHouse.rooms) {
-          ctx.rect(room.x - 6, room.y - 6, room.w + 12, room.h + 12);
-        }
-      }
-      ctx.clip('evenodd');
-
+      // 9b. Gentle radial feathering over the outdoor doorway sight cone so it melts softly into fog
       const softGrad = ctx.createRadialGradient(p.x, p.y, T * 3.0, p.x, p.y, T * 7.2);
       softGrad.addColorStop(0, 'rgba(11, 16, 14, 0)');
       softGrad.addColorStop(0.6, 'rgba(11, 16, 14, 0.5)');
