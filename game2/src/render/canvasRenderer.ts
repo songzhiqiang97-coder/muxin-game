@@ -396,75 +396,115 @@ function drawRoomFurniture(ctx: CanvasRenderingContext2D, room: HouseRoom): void
 }
 
 /**
- * Draws a weathered pitched shingle roof section over a ruined house room (with subtle eaves, shingles & ridge!).
+ * Draws ONE seamless, unified weathered pitched roof across the entire multi-room compound silhouette
+ * (zero internal room borders — dark eaves appear strictly around the outer perimeter!).
  */
-function drawRoomRoof(
-  ctx: CanvasRenderingContext2D,
-  room: HouseRoom,
-  alpha: number,
-  isInteriorCeiling: boolean
-): void {
+function drawUnifiedHouseRoof(ctx: CanvasRenderingContext2D, hs: VillageHouse, alpha: number): void {
   if (alpha <= 0.01) return;
-  const pad = isInteriorCeiling ? 4 : 6;
-  const rx = room.x - pad;
-  const ry = room.y - pad;
-  const rw = room.w + pad * 2;
-  const rh = room.h + pad * 2;
+  const roofRooms = hs.rooms.filter((r) => r.kind !== 'balcony');
+  if (roofRooms.length === 0) return;
+
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const r of roofRooms) {
+    if (r.x < minX) minX = r.x;
+    if (r.y < minY) minY = r.y;
+    if (r.x + r.w > maxX) maxX = r.x + r.w;
+    if (r.y + r.h > maxY) maxY = r.y + r.h;
+  }
 
   ctx.save();
   ctx.globalAlpha = alpha;
 
-  if (isInteriorCeiling) {
-    // Unseen interior room inside the house you're currently exploring -> clean dark architectural ceiling cap
-    ctx.fillStyle = '#181e1b';
-    ctx.fillRect(rx, ry, rw, rh);
-    ctx.strokeStyle = '#383e3a';
-    ctx.lineWidth = 2;
-    ctx.strokeRect(rx + 1, ry + 1, rw - 2, rh - 2);
-  } else {
-    // Exterior weathered pitched village shingle roof!
-    const grad = ctx.createLinearGradient(rx, ry, rx, ry + rh);
-    grad.addColorStop(0, '#5a4a3f');
-    grad.addColorStop(0.5, '#473a32');
-    grad.addColorStop(1, '#362c26');
-    ctx.fillStyle = grad;
-    ctx.fillRect(rx, ry, rw, rh);
-
-    // Horizontal weathered shingle courses
-    ctx.strokeStyle = 'rgba(20, 14, 10, 0.34)';
-    ctx.lineWidth = 1.2;
-    for (let sy = ry + 12; sy < ry + rh; sy += 12) {
-      ctx.beginPath();
-      ctx.moveTo(rx, sy);
-      ctx.lineTo(rx + rw, sy);
-      ctx.stroke();
-    }
-    // Staggered vertical shingle seams
-    ctx.strokeStyle = 'rgba(20, 14, 10, 0.22)';
-    for (let row = 0, sy = ry; sy < ry + rh; row++, sy += 12) {
-      const offset = (row % 2) * 10;
-      for (let sx = rx + 10 + offset; sx < rx + rw; sx += 20) {
-        ctx.beginPath();
-        ctx.moveTo(sx, sy);
-        ctx.lineTo(sx, Math.min(ry + rh, sy + 12));
-        ctx.stroke();
-      }
-    }
-
-    // Subtle ridge beam highlight along roof middle
-    ctx.strokeStyle = 'rgba(220, 198, 175, 0.22)';
-    ctx.lineWidth = 3;
-    ctx.beginPath();
-    ctx.moveTo(rx + 4, ry + rh * 0.5);
-    ctx.lineTo(rx + rw - 4, ry + rh * 0.5);
-    ctx.stroke();
-
-    // Crisp dark eaves trim
-    ctx.strokeStyle = '#241d18';
-    ctx.lineWidth = 2.4;
-    ctx.strokeRect(rx + 1, ry + 1, rw - 2, rh - 2);
+  // 1. Unified outer dark eaves silhouette (overlap erases all internal seams automatically!)
+  ctx.fillStyle = '#241d18';
+  for (const r of roofRooms) {
+    ctx.fillRect(r.x - 9, r.y - 9, r.w + 18, r.h + 18);
   }
 
+  // 2. Clip to the unified interior roof silhouette and paint ONE continuous pitched shingle roof!
+  ctx.save();
+  ctx.beginPath();
+  for (const r of roofRooms) {
+    ctx.rect(r.x - 5, r.y - 5, r.w + 10, r.h + 10);
+  }
+  ctx.clip();
+
+  const rx = minX - 6;
+  const ry = minY - 6;
+  const rw = maxX - minX + 12;
+  const rh = maxY - minY + 12;
+  const ridgeY = ry + rh * 0.48;
+
+  // Two-slope pitched gradient meeting seamlessly at the central ridge
+  const grad = ctx.createLinearGradient(rx, ry, rx, ry + rh);
+  grad.addColorStop(0, '#5a4a3f');
+  grad.addColorStop(0.46, '#4d3f35');
+  grad.addColorStop(0.5, '#645346');
+  grad.addColorStop(0.54, '#44372f');
+  grad.addColorStop(1, '#332923');
+  ctx.fillStyle = grad;
+  ctx.fillRect(rx, ry, rw, rh);
+
+  // Continuous horizontal shingle courses across the entire compound
+  ctx.strokeStyle = 'rgba(18, 12, 8, 0.34)';
+  ctx.lineWidth = 1.2;
+  for (let sy = ry + 13; sy < ry + rh; sy += 13) {
+    ctx.beginPath();
+    ctx.moveTo(rx, sy);
+    ctx.lineTo(rx + rw, sy);
+    ctx.stroke();
+  }
+
+  // Continuous staggered vertical shingle tiles
+  ctx.strokeStyle = 'rgba(18, 12, 8, 0.22)';
+  for (let row = 0, sy = ry; sy < ry + rh; row++, sy += 13) {
+    const offset = (row % 2) * 11;
+    for (let sx = rx + 11 + offset; sx < rx + rw; sx += 22) {
+      ctx.beginPath();
+      ctx.moveTo(sx, sy);
+      ctx.lineTo(sx, Math.min(ry + rh, sy + 13));
+      ctx.stroke();
+    }
+  }
+
+  // Single continuous main ridge cap beam spanning the house
+  ctx.fillStyle = '#6c5a4c';
+  ctx.fillRect(rx, ridgeY - 4, rw, 8);
+  ctx.strokeStyle = 'rgba(28, 20, 14, 0.65)';
+  ctx.lineWidth = 1.3;
+  ctx.beginPath();
+  ctx.moveTo(rx, ridgeY - 4);
+  ctx.lineTo(rx + rw, ridgeY - 4);
+  ctx.moveTo(rx, ridgeY + 4);
+  ctx.lineTo(rx + rw, ridgeY + 4);
+  ctx.stroke();
+
+  ctx.restore();
+
+  // 3. Clean warm entrance threshold markers at the 2 open exterior doorways
+  for (const ent of hs.entrances) {
+    ctx.fillStyle = 'rgba(250, 204, 21, 0.36)';
+    ctx.fillRect(ent.x, ent.y, ent.w, ent.h);
+    ctx.strokeStyle = 'rgba(254, 240, 138, 0.7)';
+    ctx.lineWidth = 1.4;
+    ctx.strokeRect(ent.x, ent.y, ent.w, ent.h);
+  }
+
+  ctx.restore();
+}
+
+/**
+ * Clean dark ceiling mask over unseen interior rooms inside the house the player is currently exploring.
+ */
+function drawInteriorUnseenRoomCap(ctx: CanvasRenderingContext2D, room: HouseRoom, alpha: number): void {
+  if (alpha <= 0.01) return;
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.fillStyle = 'rgba(11, 16, 14, 0.96)';
+  ctx.fillRect(room.x - 4, room.y - 4, room.w + 8, room.h + 8);
   ctx.restore();
 }
 
@@ -545,13 +585,16 @@ export function renderGame2Canvas(
   const isIndoors = inSafeHouse || activeHouse !== null;
 
   const safeRoofAlpha = stepRoofAlpha('safehouse', inSafeHouse ? 0 : 1);
-  const roomAlphas = new Map<string, number>();
+  const houseRoofAlphas = new Map<string, number>();
+  const roomCapAlphas = new Map<string, number>();
   for (const hs of state.houses) {
+    const insideThisHouse = activeHouse?.id === hs.id;
+    houseRoofAlphas.set(hs.id, stepRoofAlpha(`house:${hs.id}`, insideThisHouse ? 0 : 1));
     hs.rooms.forEach((room, idx) => {
       if (room.kind === 'balcony') return;
       const key = `${hs.id}:${idx}`;
       const visible = isRoomVisibleToPlayer(state, activeHouse, hs, room);
-      roomAlphas.set(key, stepRoofAlpha(key, visible ? 0 : 1));
+      roomCapAlphas.set(key, stepRoofAlpha(key, visible ? 0 : 1));
     });
   }
 
@@ -565,7 +608,7 @@ export function renderGame2Canvas(
         const room = hs.rooms[i];
         if (room.kind === 'balcony') continue;
         if (pointInRoom(room, x, y, 0)) {
-          return (roomAlphas.get(`${hs.id}:${i}`) ?? 1) > 0.55;
+          return (houseRoofAlphas.get(hs.id) ?? 1) > 0.55 || (roomCapAlphas.get(`${hs.id}:${i}`) ?? 1) > 0.55;
         }
       }
     }
@@ -858,9 +901,34 @@ export function renderGame2Canvas(
     ctx.restore();
   }
 
-  // 8. SOFT INDOOR-TO-OUTDOOR FOG SHROUD (ONLY active when inside Safe House or inside a Ruined House!)
-  // Outdoors: ZERO harsh black wedges across the grass — roofs naturally hide building interiors instead!
+  // 8. UNIFIED EXTERIOR ROOFS — Drawn BEFORE the indoor fog shroud so when you are inside ANY room or Safe House,
+  //    other outside houses AND their roofs are completely hidden behind your walls!
+  drawSafeHouseRoof(ctx, sh, safeRoofAlpha);
+
+  for (const hs of state.houses) {
+    if (hs.x + hs.w < camX - 60 || hs.x > camX + width + 60 || hs.y + hs.h < camY - 60 || hs.y > camY + height + 60) {
+      continue;
+    }
+    const houseAlpha = houseRoofAlphas.get(hs.id) ?? 1;
+    if (houseAlpha > 0.01) {
+      drawUnifiedHouseRoof(ctx, hs, houseAlpha);
+    }
+  }
+
+  // 9. SOFT INDOOR-TO-OUTDOOR FOG SHROUD (ONLY active when inside Safe House or inside a Ruined House!)
+  //    Hides everything outside behind solid walls — INCLUDING other buildings' roofs — while letting a soft sight cone peek through doorways!
   if (isIndoors) {
+    // 9a. Unseen interior rooms inside the house you're currently exploring stay masked cleanly
+    if (activeHouse) {
+      activeHouse.rooms.forEach((room, idx) => {
+        if (room.kind === 'balcony') return;
+        const capAlpha = roomCapAlphas.get(`${activeHouse.id}:${idx}`) ?? 0;
+        if (capAlpha > 0.01) {
+          drawInteriorUnseenRoomCap(ctx, room, capAlpha);
+        }
+      });
+    }
+
     const visPoly = computeVisibilityPolygon(
       p.x,
       p.y,
@@ -872,9 +940,9 @@ export function renderGame2Canvas(
     );
 
     if (visPoly.length >= 3) {
-      // 8a. Soft dusk fog over wall-occluded exterior areas
+      // 9b. Opaque-ish dusk fog over wall-occluded exterior (completely hides outside roofs & terrain behind walls!)
       ctx.save();
-      ctx.fillStyle = 'rgba(11, 16, 14, 0.88)';
+      ctx.fillStyle = 'rgba(11, 16, 14, 0.96)';
       ctx.beginPath();
       ctx.rect(camX - 20, camY - 20, width + 40, height + 40);
       ctx.moveTo(visPoly[0].x, visPoly[0].y);
@@ -885,8 +953,7 @@ export function renderGame2Canvas(
       ctx.fill('evenodd');
       ctx.restore();
 
-      // 8b. Gentle radial feathering over the outdoor doorway sight cone so it melts softly into fog
-      // (clipped strictly OUTSIDE the current building so the room interior stays 100% crisp & bright!)
+      // 9c. Gentle radial feathering over the outdoor doorway sight cone so it melts softly into fog
       ctx.save();
       ctx.beginPath();
       ctx.rect(camX - 20, camY - 20, width + 40, height + 40);
@@ -899,54 +966,28 @@ export function renderGame2Canvas(
       }
       ctx.clip('evenodd');
 
-      const softGrad = ctx.createRadialGradient(p.x, p.y, T * 3.2, p.x, p.y, T * 7.8);
+      const softGrad = ctx.createRadialGradient(p.x, p.y, T * 3.0, p.x, p.y, T * 7.2);
       softGrad.addColorStop(0, 'rgba(11, 16, 14, 0)');
-      softGrad.addColorStop(0.65, 'rgba(11, 16, 14, 0.45)');
-      softGrad.addColorStop(1, 'rgba(11, 16, 14, 0.88)');
+      softGrad.addColorStop(0.6, 'rgba(11, 16, 14, 0.5)');
+      softGrad.addColorStop(1, 'rgba(11, 16, 14, 0.96)');
       ctx.fillStyle = softGrad;
       ctx.fillRect(camX - 20, camY - 20, width + 40, height + 40);
       ctx.restore();
     }
   }
 
-  // 9. WEATHERED PITCHED ROOFS (Smoothly peel away when you enter a building/room, close cleanly when outside!)
-  drawSafeHouseRoof(ctx, sh, safeRoofAlpha);
-
-  for (const hs of state.houses) {
-    if (hs.x + hs.w < camX - 60 || hs.x > camX + width + 60 || hs.y + hs.h < camY - 60 || hs.y > camY + height + 60) {
-      continue;
-    }
-    const insideThisHouse = activeHouse?.id === hs.id;
-    hs.rooms.forEach((room, idx) => {
-      if (room.kind === 'balcony') return;
-      const alpha = roomAlphas.get(`${hs.id}:${idx}`) ?? 1;
-      if (alpha > 0.01) {
-        drawRoomRoof(ctx, room, alpha, insideThisHouse);
-      }
-    });
-
-    // When roof is ON (player outside), paint clean entrance markers at the 2 open doorways so exits are easy to spot!
-    if (!insideThisHouse) {
-      for (const ent of hs.entrances) {
-        ctx.fillStyle = 'rgba(250, 204, 21, 0.35)';
-        ctx.fillRect(ent.x, ent.y, ent.w, ent.h);
-        ctx.strokeStyle = 'rgba(254, 240, 138, 0.65)';
-        ctx.lineWidth = 1.4;
-        ctx.strokeRect(ent.x, ent.y, ent.w, ent.h);
-      }
-    }
+  // Safe House Door durability status label (only shown when visible)
+  if (!isIndoors || inSafeHouse || hasWallLineOfSight(state, p.x, p.y, sh.doorX, sh.doorY + 4)) {
+    ctx.fillStyle = shIntact ? '#bbf7d0' : '#fecaca';
+    ctx.font = 'bold 11px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(
+      shIntact ? `房门 ${sh.durability}/${sh.maxDurability}` : '房门已破损！',
+      sh.doorX,
+      sh.doorY + 30
+    );
+    ctx.textAlign = 'left';
   }
-
-  // Safe House Door durability status label
-  ctx.fillStyle = shIntact ? '#bbf7d0' : '#fecaca';
-  ctx.font = 'bold 11px sans-serif';
-  ctx.textAlign = 'center';
-  ctx.fillText(
-    shIntact ? `房门 ${sh.durability}/${sh.maxDurability}` : '房门已破损！',
-    sh.doorX,
-    sh.doorY + 30
-  );
-  ctx.textAlign = 'left';
 
   // 10. Floating Combat/Loot Texts
   ctx.textAlign = 'center';
