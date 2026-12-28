@@ -681,6 +681,20 @@ body,
   justify-content: space-between;
 }
 
+.mc-window.chest-window {
+  max-height: 92vh;
+  overflow-y: auto;
+}
+
+/* 10x5 Safe House Storage Chest Grid (50 slots) */
+.mc-chest-grid {
+  display: grid;
+  grid-template-columns: repeat(10, 48px);
+  gap: 5px;
+  justify-content: center;
+  margin-bottom: 12px;
+}
+
 /* 10x2 Backpack Grid (20 slots) */
 .mc-backpack-grid {
   display: grid;

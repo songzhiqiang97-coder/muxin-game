@@ -31,7 +31,11 @@ export type SoundEvent =
   | 'door_damage'
   | 'door_repair'
   | 'footstep_wood'
-  | 'footstep_grass';
+  | 'footstep_grass'
+  | 'chop_wood'
+  | 'mine_stone'
+  | 'chest_open'
+  | 'chest_close';
 
 class Game2SoundEngine {
   private ctx: AudioContext | null = null;
@@ -279,6 +283,18 @@ class Game2SoundEngine {
       case 'footstep_grass':
         this.sfxFootstep(ctx, now, false);
         break;
+      case 'chop_wood':
+        this.sfxChopWood(ctx, now);
+        break;
+      case 'mine_stone':
+        this.sfxMineStone(ctx, now);
+        break;
+      case 'chest_open':
+        this.sfxChestLid(ctx, now, true);
+        break;
+      case 'chest_close':
+        this.sfxChestLid(ctx, now, false);
+        break;
     }
   }
 
@@ -524,6 +540,63 @@ class Game2SoundEngine {
     } else {
       this.playNoise(ctx, now, 0.065, 'bandpass', 920 * pitchJitter, 340, 1.5, 0.18);
     }
+  }
+
+  /** 12. 木斧砍树：厚实木头劈砍声 */
+  private sfxChopWood(ctx: AudioContext, now: number): void {
+    this.playNoise(ctx, now, 0.09, 'bandpass', 950, 260, 1.8, 0.52);
+    if (!this.sfxGain) return;
+    const osc = ctx.createOscillator();
+    const env = ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(195, now);
+    osc.frequency.exponentialRampToValueAtTime(72, now + 0.1);
+    env.gain.setValueAtTime(0.42, now);
+    env.gain.exponentialRampToValueAtTime(0.001, now + 0.11);
+    osc.connect(env);
+    env.connect(this.sfxGain);
+    osc.start(now);
+    osc.stop(now + 0.12);
+  }
+
+  /** 13. 木镐敲石头：清脆石块崩裂声 */
+  private sfxMineStone(ctx: AudioContext, now: number): void {
+    this.playNoise(ctx, now, 0.075, 'highpass', 2400, 900, 2.2, 0.48);
+    if (!this.sfxGain) return;
+    const osc = ctx.createOscillator();
+    const env = ctx.createGain();
+    osc.type = 'square';
+    osc.frequency.setValueAtTime(980 + Math.random() * 180, now);
+    osc.frequency.exponentialRampToValueAtTime(340, now + 0.085);
+    env.gain.setValueAtTime(0.22, now);
+    env.gain.exponentialRampToValueAtTime(0.001, now + 0.095);
+    osc.connect(env);
+    env.connect(this.sfxGain);
+    osc.start(now);
+    osc.stop(now + 0.1);
+  }
+
+  /** 14. 安全屋木箱开关：木盖吱呀 + 锁扣轻响 */
+  private sfxChestLid(ctx: AudioContext, now: number, opening: boolean): void {
+    if (!this.sfxGain) return;
+    const osc = ctx.createOscillator();
+    const env = ctx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(opening ? 190 : 320, now);
+    osc.frequency.exponentialRampToValueAtTime(opening ? 340 : 145, now + 0.18);
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.value = 540;
+    filter.Q.value = 3.0;
+    env.gain.setValueAtTime(0.001, now);
+    env.gain.linearRampToValueAtTime(0.2, now + 0.03);
+    env.gain.exponentialRampToValueAtTime(0.001, now + 0.2);
+    osc.connect(filter);
+    filter.connect(env);
+    env.connect(this.sfxGain);
+    osc.start(now);
+    osc.stop(now + 0.21);
+    this.playNoise(ctx, now + (opening ? 0.02 : 0.12), 0.06, 'bandpass', 620, 240, 2.0, 0.24);
   }
 }
 

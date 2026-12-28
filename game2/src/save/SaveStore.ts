@@ -92,8 +92,8 @@ export function formatKeyCodeLabel(code: string): string {
   return code;
 }
 
-const SOLO_KEY = 'muxin_game2::v3::solo::default';
-const COOP_KEY = 'muxin_game2::v3::coop::slots';
+const SOLO_KEY = 'muxin_game2::v4::solo::default';
+const COOP_KEY = 'muxin_game2::v4::coop::slots';
 const SETTINGS_KEY = 'muxin_game2::settings::v1';
 
 export class LocalGame2SaveStore implements Game2SaveStore {
@@ -103,9 +103,9 @@ export class LocalGame2SaveStore implements Game2SaveStore {
       if (!raw) return { bestDay: 1, bestKills: 0, updatedAt: '', activeRun: null };
       const parsed = JSON.parse(raw) as Game2SoloSave;
       const run = parsed.activeRun;
-      const validV3 =
+      const validV4 =
         run &&
-        run.version === 3 &&
+        run.version === 4 &&
         run.player &&
         Array.isArray(run.player.hotbar) &&
         run.player.hotbar.length === 9 &&
@@ -113,19 +113,24 @@ export class LocalGame2SaveStore implements Game2SaveStore {
         run.player.backpack.length === 20 &&
         Array.isArray(run.player.craftGrid) &&
         run.player.craftGrid.length === 4 &&
-        run.player.equipment !== undefined;
-      if (validV3 && run) {
+        run.player.equipment !== undefined &&
+        run.safeHouse &&
+        Array.isArray(run.safeHouse.chest) &&
+        run.safeHouse.chest.length === 50 &&
+        Array.isArray(run.houses);
+      if (validV4 && run) {
         if (!Array.isArray(run.pendingSounds)) run.pendingSounds = [];
         if (typeof run.coopSkipReadyCount !== 'number') run.coopSkipReadyCount = 0;
         if (typeof run.growlCooldownSec !== 'number') run.growlCooldownSec = 4;
         if (typeof run.player.skipNightConfirmed !== 'boolean') run.player.skipNightConfirmed = false;
         if (typeof run.player.lastStepCycle !== 'number') run.player.lastStepCycle = 0;
+        if (typeof run.lastHouseLootDay !== 'number') run.lastHouseLootDay = run.day;
       }
       return {
         bestDay: typeof parsed.bestDay === 'number' ? parsed.bestDay : 1,
         bestKills: typeof parsed.bestKills === 'number' ? parsed.bestKills : 0,
         updatedAt: parsed.updatedAt ?? '',
-        activeRun: validV3 ? run : null,
+        activeRun: validV4 ? run : null,
       };
     } catch {
       return { bestDay: 1, bestKills: 0, updatedAt: '', activeRun: null };

@@ -2,7 +2,7 @@ import { soundEngine } from '../audio/soundEngine';
 import { getGame2Config, isGame2TunerConnected, startGame2TunerBridge } from '../core/config';
 import {
   applyGame2LiveCheat,
-  canRepairDoorMaterials,
+  canRepairDoor,
   claimCraftOutput,
   confirmSkipNightHold,
   createNewGame2State,
@@ -12,6 +12,7 @@ import {
   getPlayerEffectiveDef,
   isNightTime,
   isPlayerNearBed,
+  isPlayerNearChest,
   isPlayerNearDoor,
   moveOrSwapSlots,
   quickTransferSlot,
@@ -51,6 +52,7 @@ function parseSlotDataset(el: HTMLElement): SlotAddress | null {
   if (loc === 'hotbar') return { loc: 'hotbar', index: Number(el.dataset.slotIdx) };
   if (loc === 'backpack') return { loc: 'backpack', index: Number(el.dataset.slotIdx) };
   if (loc === 'craft') return { loc: 'craft', index: Number(el.dataset.slotIdx) };
+  if (loc === 'chest') return { loc: 'chest', index: Number(el.dataset.slotIdx) };
   if (loc === 'offHand') return { loc: 'offHand' };
   if (loc === 'chestArmor') return { loc: 'chestArmor' };
   return null;
@@ -76,6 +78,7 @@ export class DoomsdayApp {
   private screenMode: ScreenMode = 'menu';
   private paused = false;
   private bagOpen = false;
+  private chestOpen = false;
   private subModal: SubModal = 'none';
   private rebinding: RebindTarget | null = null;
 
@@ -160,6 +163,7 @@ export class DoomsdayApp {
       this.screenMode === 'playing' &&
       !this.paused &&
       !this.bagOpen &&
+      !this.chestOpen &&
       this.subModal === 'none' &&
       this.state.status === 'playing'
     );
@@ -179,6 +183,7 @@ export class DoomsdayApp {
     this.screenMode = 'playing';
     this.paused = false;
     this.bagOpen = false;
+    this.chestOpen = false;
     this.subModal = 'none';
     this.rebinding = null;
     this.clearMovementInput();
@@ -195,6 +200,7 @@ export class DoomsdayApp {
     this.screenMode = 'playing';
     this.paused = false;
     this.bagOpen = false;
+    this.chestOpen = false;
     this.subModal = 'none';
     this.rebinding = null;
     this.clearMovementInput();
@@ -225,11 +231,33 @@ export class DoomsdayApp {
     this.syncAllUi();
   }
 
+  private toggleChest(): void {
+    if (this.screenMode !== 'playing' || this.paused || this.subModal !== 'none' || this.state.status !== 'playing') {
+      return;
+    }
+    this.unlockAudio();
+    this.chestOpen = !this.chestOpen;
+    if (this.chestOpen) {
+      this.bagOpen = false;
+      soundEngine.play('chest_open');
+      this.clearMovementInput();
+    } else {
+      soundEngine.play('chest_close');
+      this.dragSource = null;
+    }
+    this.syncModal();
+    this.syncHud();
+  }
+
   private toggleBackpack(): void {
     if (this.screenMode !== 'playing' || this.paused || this.subModal !== 'none' || this.state.status !== 'playing') {
       return;
     }
     this.unlockAudio();
+    if (this.chestOpen) {
+      this.toggleChest();
+      return;
+    }
     this.bagOpen = !this.bagOpen;
     if (this.bagOpen) {
       soundEngine.play('bag_open');
@@ -338,16 +366,19 @@ export class DoomsdayApp {
       return;
     }
 
-    // Priority 2: Near Damaged Door -> repair if materials sufficient
+    // Priority 2: Near Safe House Chest -> open 10x5 storage chest!
+    if (isPlayerNearChest(s)) {
+      this.toggleChest();
+      return;
+    }
+
+    // Priority 3: Near Damaged Door -> repair (requires holding Hammer + 10 Wood + 10 Stone)
     if (isPlayerNearDoor(s) && s.safeHouse.durability < s.safeHouse.maxDurability) {
-      if (canRepairDoorMaterials(s)) {
-        repairSafeHouseDoor(s);
-        this.flushPendingSounds();
-        this.persist();
-        this.syncHud();
-      } else {
-        this.showToast('材料不足，需要 10 木材 + 10 石头修复房门');
-      }
+      const res = repairSafeHouseDoor(s);
+      if (res.message) this.showToast(res.message);
+      this.flushPendingSounds();
+      if (res.ok) this.persist();
+      this.syncHud();
     }
   }
 
@@ -411,7 +442,9 @@ export class DoomsdayApp {
       // Pause key (default Escape)
       if (code === keys.pause || code === 'Escape') {
         e.preventDefault();
-        if (this.bagOpen) {
+        if (this.chestOpen) {
+          this.toggleChest();
+        } else if (this.bagOpen) {
           this.toggleBackpack();
         } else {
           this.togglePause();
@@ -421,10 +454,17 @@ export class DoomsdayApp {
 
       if (this.paused || this.state.status !== 'playing') return;
 
-      // Backpack toggle (default KeyE)
+      // Backpack toggle (default KeyE) — also closes chest if open
       if (code === keys.openBag) {
         e.preventDefault();
         this.toggleBackpack();
+        return;
+      }
+
+      // Close chest on pressing Interact (F) again
+      if (this.chestOpen && code === keys.interact) {
+        e.preventDefault();
+        this.toggleChest();
         return;
       }
 
@@ -434,7 +474,7 @@ export class DoomsdayApp {
         swapMainAndOffHand(this.state);
         this.persist();
         this.syncHud();
-        if (this.bagOpen) this.syncModal();
+        if (this.bagOpen || this.chestOpen) this.syncModal();
         return;
       }
 
@@ -443,11 +483,11 @@ export class DoomsdayApp {
       if (hbIdx >= 0) {
         selectHotbarSlot(this.state, hbIdx);
         this.syncHud();
-        if (this.bagOpen) this.syncModal();
+        if (this.bagOpen || this.chestOpen) this.syncModal();
         return;
       }
 
-      if (this.bagOpen) return;
+      if (this.bagOpen || this.chestOpen) return;
 
       // Interact key (default KeyF): sleep / wake / hold 2s skip night / door repair
       if (code === keys.interact) {
@@ -499,7 +539,7 @@ export class DoomsdayApp {
       stepGame2(
         this.state,
         dt,
-        this.bagOpen ? { up: false, down: false, left: false, right: false } : this.input
+        this.bagOpen || this.chestOpen ? { up: false, down: false, left: false, right: false } : this.input
       );
       this.flushPendingSounds();
 
@@ -575,10 +615,11 @@ export class DoomsdayApp {
     const cfg = getGame2Config();
     const interactLabel = formatKeyCodeLabel(this.settings.keys.interact);
     const nearBed = isPlayerNearBed(s);
+    const nearChest = !s.player.isSleeping && isPlayerNearChest(s);
     const sleeping = s.player.isSleeping;
     const showBed = sleeping || (nearBed && sh.durability > 0);
     const showDoor = !sleeping && isPlayerNearDoor(s) && sh.durability < sh.maxDurability;
-    const canRepair = showDoor && canRepairDoorMaterials(s);
+    const repairCheck = showDoor ? canRepairDoor(s) : { ok: false, hasHammer: false, hasMaterials: false };
     const waitingCoop = sleeping && s.player.skipNightConfirmed && s.coopPartySize > 1;
     const holdPct =
       sleeping && this.interactHeld && !this.interactHoldTriggered
@@ -587,10 +628,12 @@ export class DoomsdayApp {
 
     const bedScreenX = Math.round(sh.bedX - camX);
     const bedScreenY = Math.round(sh.bedY - camY);
+    const chestScreenX = Math.round(sh.chestX - camX);
+    const chestScreenY = Math.round(sh.chestY - camY);
     const doorScreenX = Math.round(sh.doorX - camX);
     const doorScreenY = Math.round(sh.doorY - camY + 6);
 
-    const structKey = `${showBed}|${sleeping}|${waitingCoop}|${s.coopSkipReadyCount}/${s.coopPartySize}|${showDoor}|${canRepair}|${interactLabel}`;
+    const structKey = `${showBed}|${nearChest}|${sleeping}|${waitingCoop}|${s.coopSkipReadyCount}/${s.coopPartySize}|${showDoor}|${repairCheck.ok}|${repairCheck.hasHammer}|${repairCheck.hasMaterials}|${interactLabel}`;
     if (structKey !== this.lastWorldOverlayKey) {
       this.lastWorldOverlayKey = structKey;
       let html = '';
@@ -607,11 +650,21 @@ export class DoomsdayApp {
           </div>
         `;
       }
+      if (nearChest) {
+        html += `
+          <div class="g2-world-anchor" id="g2ChestAnchor" style="left:${chestScreenX}px;top:${chestScreenY}px">
+            <div class="g2-keycap-badge"><span>${interactLabel}</span></div>
+          </div>
+        `;
+      }
       if (showDoor) {
+        const doorText = !repairCheck.hasHammer
+          ? `[${interactLabel}] 🔨 需手持锤子`
+          : `[${interactLabel}] 🔨 ${cfg.material.repairDoorWoodCost}木 ${cfg.material.repairDoorStoneCost}石 (-${cfg.weapon.hammerRepairDurCost}耐)`;
         html += `
           <div class="g2-world-anchor" id="g2DoorAnchor" style="left:${doorScreenX}px;top:${doorScreenY}px">
-            <button id="g2RepairWorldBtn" class="g2-world-btn ${canRepair ? '' : 'dimmed'}">
-              [${interactLabel}] 🔨 ${cfg.material.repairDoorWoodCost}木 ${cfg.material.repairDoorStoneCost}石
+            <button id="g2RepairWorldBtn" class="g2-world-btn ${repairCheck.ok ? '' : 'dimmed'}">
+              ${doorText}
             </button>
           </div>
         `;
@@ -620,10 +673,10 @@ export class DoomsdayApp {
 
       overlay.querySelector('#g2RepairWorldBtn')?.addEventListener('click', (e) => {
         e.stopPropagation();
-        if (!canRepairDoorMaterials(this.state)) return;
-        repairSafeHouseDoor(this.state);
+        const res = repairSafeHouseDoor(this.state);
+        if (res.message) this.showToast(res.message);
         this.flushPendingSounds();
-        this.persist();
+        if (res.ok) this.persist();
         this.syncHud();
       });
     } else {
@@ -631,6 +684,11 @@ export class DoomsdayApp {
       if (bedAnchor) {
         bedAnchor.style.left = `${bedScreenX}px`;
         bedAnchor.style.top = `${bedScreenY}px`;
+      }
+      const chestAnchor = overlay.querySelector<HTMLElement>('#g2ChestAnchor');
+      if (chestAnchor) {
+        chestAnchor.style.left = `${chestScreenX}px`;
+        chestAnchor.style.top = `${chestScreenY}px`;
       }
       const holdTrack = overlay.querySelector<HTMLElement>('#g2HoldTrack');
       const holdFill = overlay.querySelector<HTMLElement>('#g2HoldFill');
@@ -934,12 +992,12 @@ export class DoomsdayApp {
               <p>随时关注底部的 <strong>生命、精神、水分、食物</strong> 四项状态：任意一项归零即生存失败。每昼夜各 10 分钟；白昼出门搜刮，入夜后丧尸刷新与索敌翻倍。</p>
             </div>
             <div class="g2-guide-card">
-              <h4>2. 安全屋、睡眠与修门</h4>
-              <p>回到安全屋后<strong>丧尸会立刻失去仇恨并随机游荡</strong>，且屋内持续回血、但有人在屋内时房门每分钟掉 1 点耐久。靠近床铺按 <strong>${fKey}</strong> 睡觉（回复精神且回血翻倍），再短按 <strong>${fKey}</strong> 起床；夜晚睡觉时<strong>长按 ${fKey} 2 秒</strong>跳过黑夜（多人需全员长按确认）。房门受损时靠近按 <strong>${fKey}</strong> 消耗 10 木材 + 10 石头修复。</p>
+              <h4>2. 安全屋、储物箱与修门</h4>
+              <p>回到安全屋后<strong>丧尸会立刻去仇恨并游荡</strong>，屋内持续回血但房门每分钟掉 1 点耐久。靠近床按 <strong>${fKey}</strong> 睡觉/起床，夜晚<strong>长按 ${fKey} 2 秒</strong>跳过黑夜。靠近右上角木箱按 <strong>${fKey}</strong> 打开 <strong>10×5（50格）储物箱</strong>。修理房门必须<strong>手持锤子</strong>并消耗 10 木材 + 10 石头 + 2 锤子耐久。</p>
             </div>
             <div class="g2-guide-card">
-              <h4>3. 战斗、护甲与合成</h4>
-              <p>鼠标左键挥刀/挥拳，无法隔着墙体或障碍物攻击敌人；穿着白色胸甲可抵御丧尸撕咬并防中毒，胸甲损坏后被咬会中毒掉血。按 <strong>${eKey}</strong> 打开 <strong>10×2 背包与 2×2 合成台</strong>，放入 2~4 件同款武器或胸甲可合并为高耐久成品（总耐久 ×1.25）。</p>
+              <h4>3. 破损民房搜刮、采集与合成</h4>
+              <p>村落分布有双开口无门的多房间破损民房（二室/三室/四室），玩家与丧尸均可自由进出；<strong>厨房每天有概率刷新食物或水，卧室有概率刷新护甲、武器、木斧、木镐及 1% 概率刷新锤子</strong>（次日清空重刷）。手持<strong>木斧</strong>砍树 3 下掉 10 木材，手持<strong>木镐</strong>挖石头 5 下掉 10 石头。按 <strong>${eKey}</strong> 打开 10×2 背包与 2×2 合成台（2~4 件同款武器/胸甲合成耐久 ×1.25）。</p>
             </div>
             <div class="g2-guide-card">
               <h4>4. 基础操作（可在「游戏设置」自定义）</h4>
@@ -1130,6 +1188,65 @@ export class DoomsdayApp {
       return;
     }
 
+    // Safe House Storage Chest Modal (10x5 = 50 slots + Player 10x2 Backpack + 10 Quick Slots)
+    if (this.chestOpen) {
+      const p = this.state.player;
+      const swapKeyLbl = formatKeyCodeLabel(this.settings.keys.swapHand);
+      const interactLbl = formatKeyCodeLabel(this.settings.keys.interact);
+
+      const chestHtml = this.state.safeHouse.chest
+        .map((st, idx) => this.renderSlotHtml({ loc: 'chest', index: idx }, st, { draggable: true }))
+        .join('');
+
+      const backpackHtml = p.backpack
+        .map((st, idx) => this.renderSlotHtml({ loc: 'backpack', index: idx }, st, { draggable: true }))
+        .join('');
+
+      const hotbarHtml = p.hotbar
+        .map((st, idx) =>
+          this.renderSlotHtml({ loc: 'hotbar', index: idx }, st, {
+            keyLabel: formatKeyCodeLabel(this.settings.keys.hotbar[idx]),
+            selected: idx === p.selectedHotbarIndex,
+            draggable: true,
+          })
+        )
+        .join('');
+
+      modalSlot.innerHTML = `
+        <div class="mc-backdrop" id="mcChestBackdrop">
+          <div class="mc-window chest-window">
+            <div class="mc-win-head">
+              <div>
+                <div class="mc-win-title">📦 安全屋储物箱（10×5 = 50 格）</div>
+                <div class="mc-win-sub">拖拽存取/合并 · Shift+左键或双击一键存入/取出 · ${interactLbl}/Esc 关闭</div>
+              </div>
+              <button id="mcChestCloseBtn" class="g2-btn">关闭 (${interactLbl})</button>
+            </div>
+
+            <div class="mc-section-lbl"><span>储物箱（10×5）</span><span>安全存储，不随天数刷新清空</span></div>
+            <div class="mc-chest-grid">${chestHtml}</div>
+
+            <div class="mc-section-lbl"><span>主背包（10×2 = 20 格）</span></div>
+            <div class="mc-backpack-grid">${backpackHtml}</div>
+
+            <div class="mc-section-lbl"><span>快捷物品栏（副手 ${swapKeyLbl} + 1~9 共 10 格）</span></div>
+            <div class="mc-hotbar-modal-grid">
+              ${this.renderSlotHtml({ loc: 'offHand' }, p.equipment.offHand, { keyLabel: swapKeyLbl, draggable: true })}
+              ${hotbarHtml}
+            </div>
+          </div>
+        </div>
+      `;
+
+      modalSlot.querySelector('#mcChestCloseBtn')?.addEventListener('click', () => this.toggleChest());
+      modalSlot.querySelector('#mcChestBackdrop')?.addEventListener('click', (e) => {
+        if (e.target === e.currentTarget) this.toggleChest();
+      });
+
+      this.bindInventorySlots(modalSlot, true);
+      return;
+    }
+
     // Backpack Modal (10x2 main bag + 10-slot quickbar [R + 1..9])
     if (!this.bagOpen) {
       modalSlot.innerHTML = '';
@@ -1230,6 +1347,10 @@ export class DoomsdayApp {
       this.syncHud();
     });
 
+    this.bindInventorySlots(modalSlot, false);
+  }
+
+  private bindInventorySlots(modalSlot: HTMLElement, preferChest: boolean): void {
     modalSlot.querySelectorAll<HTMLButtonElement>('.mc-slot[data-slot-loc]').forEach((btn) => {
       const addr = parseSlotDataset(btn);
       if (!addr) return;
@@ -1262,7 +1383,7 @@ export class DoomsdayApp {
 
       btn.addEventListener('click', (e) => {
         if (e.shiftKey) {
-          const res = quickTransferSlot(this.state, addr);
+          const res = quickTransferSlot(this.state, addr, preferChest);
           if (res.message) this.showToast(res.message);
           this.persist();
           this.syncModal();
@@ -1271,7 +1392,7 @@ export class DoomsdayApp {
       });
 
       btn.addEventListener('dblclick', () => {
-        const res = quickTransferSlot(this.state, addr);
+        const res = quickTransferSlot(this.state, addr, preferChest);
         if (res.message) this.showToast(res.message);
         this.persist();
         this.syncModal();

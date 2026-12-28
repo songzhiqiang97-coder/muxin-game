@@ -78,6 +78,32 @@ export const ITEM_SVG: Record<ItemId, string> = {
       <path d="M17 29 H23 M17 32 H23" stroke="#b45309" stroke-width="1.2"/>
     </g>
   </svg>`,
+
+  wood_axe: `<svg viewBox="0 0 40 40" xmlns="http://www.w3.org/2000/svg">
+    <g transform="rotate(-38 20 20)">
+      <rect x="17.5" y="7" width="5" height="29" rx="2" fill="#92400e" stroke="#451a03" stroke-width="1.6"/>
+      <path d="M17 9 H29 Q33 14 29 21 H20 L17 17 Z" fill="#cbd5e1" stroke="#475569" stroke-width="1.8" stroke-linejoin="round"/>
+      <path d="M28 10.5 Q31 14.5 28 19.5" fill="none" stroke="#ffffff" stroke-width="1.5"/>
+      <rect x="16.5" y="10" width="6.5" height="7" rx="1.2" fill="#78350f" stroke="#451a03" stroke-width="1.2"/>
+    </g>
+  </svg>`,
+
+  wood_pickaxe: `<svg viewBox="0 0 40 40" xmlns="http://www.w3.org/2000/svg">
+    <g transform="rotate(-38 20 20)">
+      <rect x="17.8" y="9" width="4.4" height="27" rx="2" fill="#92400e" stroke="#451a03" stroke-width="1.6"/>
+      <path d="M6 15 Q13 7 20 8 Q27 7 34 15 L31 18 Q25 12.5 20 13 Q15 12.5 9 18 Z" fill="#d6a77a" stroke="#5c2d16" stroke-width="1.8" stroke-linejoin="round"/>
+      <rect x="16.8" y="8" width="6.4" height="5.5" rx="1.2" fill="#713f12" stroke="#451a03" stroke-width="1.2"/>
+    </g>
+  </svg>`,
+
+  hammer: `<svg viewBox="0 0 40 40" xmlns="http://www.w3.org/2000/svg">
+    <g transform="rotate(-38 20 20)">
+      <rect x="17.5" y="11" width="5" height="25" rx="2" fill="#854d27" stroke="#451a03" stroke-width="1.6"/>
+      <rect x="10" y="6" width="20" height="9" rx="2.2" fill="#94a3b8" stroke="#334155" stroke-width="1.8"/>
+      <rect x="11" y="7" width="18" height="3" rx="1" fill="#e2e8f0" opacity="0.7"/>
+      <rect x="17" y="14.5" width="6" height="3" fill="#475569"/>
+    </g>
+  </svg>`,
 };
 
 // Cached Image objects so Canvas can draw the crisp SVG textures at 60fps
@@ -99,7 +125,8 @@ export function getItemTextureImage(itemId: ItemId): HTMLImageElement | null {
 export function drawPlayerModel(ctx: CanvasRenderingContext2D, p: PlayerEntity): void {
   const hasArmor = p.equipment.chestArmor !== null && (p.equipment.chestArmor.durability ?? 0) > 0;
   const mainItem = getActiveMainHandItem(p);
-  const hasKnife = mainItem !== null && mainItem.itemId === 'white_knife' && (mainItem.durability ?? 0) > 0;
+  const heldTool =
+    mainItem && mainItem.category === 'weapon' && (mainItem.durability ?? 0) > 0 ? mainItem.itemId : null;
 
   ctx.save();
   ctx.translate(p.x, p.y);
@@ -222,7 +249,7 @@ export function drawPlayerModel(ctx: CanvasRenderingContext2D, p: PlayerEntity):
   ctx.arc(10.5, 0, 2.9, 0, Math.PI * 2);
   ctx.fill();
 
-  if (hasKnife) {
+  if (heldTool === 'white_knife') {
     // Detailed survival knife held forward!
     ctx.fillStyle = '#78350f';
     ctx.fillRect(9, -1.6, 5, 3.2);
@@ -237,6 +264,47 @@ export function drawPlayerModel(ctx: CanvasRenderingContext2D, p: PlayerEntity):
     ctx.fill();
     ctx.strokeStyle = '#64748b';
     ctx.lineWidth = 0.9;
+    ctx.stroke();
+  } else if (heldTool === 'wood_axe') {
+    // Wood axe handle + curved axe blade
+    ctx.fillStyle = '#92400e';
+    ctx.fillRect(8, -1.6, 17, 3.2);
+    ctx.fillStyle = '#cbd5e1';
+    ctx.strokeStyle = '#475569';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(18, -1.6);
+    ctx.lineTo(25, -7.5);
+    ctx.quadraticCurveTo(28, -2, 24.5, 2.2);
+    ctx.lineTo(18, 1.5);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+  } else if (heldTool === 'wood_pickaxe') {
+    // Wood pickaxe handle + curved double-ended pick head
+    ctx.fillStyle = '#92400e';
+    ctx.fillRect(8, -1.5, 16, 3);
+    ctx.fillStyle = '#d6a77a';
+    ctx.strokeStyle = '#5c2d16';
+    ctx.lineWidth = 1.1;
+    ctx.beginPath();
+    ctx.moveTo(21, -8.5);
+    ctx.quadraticCurveTo(26, 0, 21, 8.5);
+    ctx.lineTo(18.5, 7);
+    ctx.quadraticCurveTo(22.5, 0, 18.5, -7);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+  } else if (heldTool === 'hammer') {
+    // Repair hammer handle + heavy iron head
+    ctx.fillStyle = '#854d27';
+    ctx.fillRect(8, -1.6, 15, 3.2);
+    ctx.fillStyle = '#94a3b8';
+    ctx.strokeStyle = '#334155';
+    ctx.lineWidth = 1.1;
+    ctx.beginPath();
+    ctx.roundRect(19, -5.8, 6.2, 11.6, 1.5);
+    ctx.fill();
     ctx.stroke();
   }
   ctx.restore();
