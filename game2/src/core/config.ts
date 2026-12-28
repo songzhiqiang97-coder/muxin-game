@@ -33,11 +33,12 @@ export function createDefaultGame2Config(): Game2Config {
       agility: 5,
       attackIntervalSec: 1.15,
       viewRadiusTiles: 5,
+      spawnMinDistTiles: 10, // Spawns strictly > 10 tiles away from player
       dayAggroTiles: 10,
       nightAggroMult: 2,
-      daySpawnIntervalSec: 7.5,
+      daySpawnIntervalSec: 3.75, // 2x faster than v2 (7.5s -> 3.75s)
       nightSpawnRateMult: 2,
-      maxAlive: 28,
+      maxAlive: 36,
       dayDurationSec: 600, // 10 minutes
       nightDurationSec: 600, // 10 minutes
       timeScale: 1.0,

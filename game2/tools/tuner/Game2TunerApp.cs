@@ -40,11 +40,12 @@ namespace Game2Tuner
         public double agility = 5;
         public double attackIntervalSec = 1.15;
         public double viewRadiusTiles = 5;
+        public double spawnMinDistTiles = 10;
         public double dayAggroTiles = 10;
         public double nightAggroMult = 2;
-        public double daySpawnIntervalSec = 7.5;
+        public double daySpawnIntervalSec = 3.75;
         public double nightSpawnRateMult = 2;
-        public int maxAlive = 28;
+        public int maxAlive = 36;
         public double dayDurationSec = 600;
         public double nightDurationSec = 600;
         public double timeScale = 1.0;
@@ -249,10 +250,11 @@ namespace Game2Tuner
                 Tuple.Create("z.def", "丧尸防御力", 0m, 500m, 1m, 0),
                 Tuple.Create("z.agility", "丧尸敏捷(移速)", 1m, 50m, 0.5m, 1),
                 Tuple.Create("z.attackIntervalSec", "丧尸攻击间隔(秒)", 0.2m, 10m, 0.1m, 2),
-                Tuple.Create("z.viewRadiusTiles", "玩家视野安全半径(格)", 2m, 20m, 1m, 1),
+                Tuple.Create("z.viewRadiusTiles", "玩家视野参考半径(格)", 2m, 20m, 1m, 1),
+                Tuple.Create("z.spawnMinDistTiles", "丧尸最小刷新距离(格)", 5m, 30m, 1m, 1),
                 Tuple.Create("z.dayAggroTiles", "白天索敌范围(格)", 2m, 40m, 1m, 1),
                 Tuple.Create("z.nightAggroMult", "夜晚索敌倍率", 1m, 5m, 0.5m, 1),
-                Tuple.Create("z.daySpawnIntervalSec", "白天刷新间隔(秒)", 0.5m, 120m, 0.5m, 1),
+                Tuple.Create("z.daySpawnIntervalSec", "白天刷新间隔(秒)", 0.5m, 120m, 0.25m, 2),
                 Tuple.Create("z.nightSpawnRateMult", "夜晚刷新频率倍率", 1m, 10m, 0.5m, 1),
                 Tuple.Create("z.maxAlive", "场上最大丧尸数", 1m, 200m, 2m, 0),
                 Tuple.Create("z.dayDurationSec", "白天时长(秒,默认600)", 10m, 3600m, 30m, 0),
@@ -457,6 +459,7 @@ namespace Game2Tuner
             SetVal("z.agility", _cfg.zombie.agility);
             SetVal("z.attackIntervalSec", _cfg.zombie.attackIntervalSec);
             SetVal("z.viewRadiusTiles", _cfg.zombie.viewRadiusTiles);
+            SetVal("z.spawnMinDistTiles", _cfg.zombie.spawnMinDistTiles);
             SetVal("z.dayAggroTiles", _cfg.zombie.dayAggroTiles);
             SetVal("z.nightAggroMult", _cfg.zombie.nightAggroMult);
             SetVal("z.daySpawnIntervalSec", _cfg.zombie.daySpawnIntervalSec);
@@ -547,6 +550,7 @@ namespace Game2Tuner
             _cfg.zombie.agility = GetVal("z.agility");
             _cfg.zombie.attackIntervalSec = GetVal("z.attackIntervalSec");
             _cfg.zombie.viewRadiusTiles = GetVal("z.viewRadiusTiles");
+            _cfg.zombie.spawnMinDistTiles = GetVal("z.spawnMinDistTiles");
             _cfg.zombie.dayAggroTiles = GetVal("z.dayAggroTiles");
             _cfg.zombie.nightAggroMult = GetVal("z.nightAggroMult");
             _cfg.zombie.daySpawnIntervalSec = GetVal("z.daySpawnIntervalSec");

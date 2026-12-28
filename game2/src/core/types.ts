@@ -1,3 +1,5 @@
+import type { SoundEvent } from '../audio/soundEngine';
+
 export type GearRarity = 'white' | 'green' | 'blue' | 'purple' | 'yellow';
 
 export type ItemCategory = 'food' | 'water' | 'medicine' | 'material' | 'armor' | 'weapon';
@@ -57,11 +59,13 @@ export interface PlayerEntity {
   hitFlashSec: number;
   poison: PoisonState | null;
   isSleeping: boolean;
+  skipNightConfirmed: boolean;
   inSafeZone: boolean;
+  lastStepCycle: number;
   equipment: PlayerEquipment;
-  hotbar: Array<ItemStack | null>;    // Fixed 10 slots (keys 1-9, 0) — independent of armor!
-  selectedHotbarIndex: number;        // 0..9 (active Main Hand item!)
-  backpack: Array<ItemStack | null>;  // Fixed 20 slots (5x4 grid, opened with E)
+  hotbar: Array<ItemStack | null>;    // Fixed 9 slots (keys 1-9) + 1 offHand = 10 quick slots!
+  selectedHotbarIndex: number;        // 0..8 (active Main Hand item!)
+  backpack: Array<ItemStack | null>;  // Fixed 20 slots (10x2 grid, opened with E)
   craftGrid: Array<ItemStack | null>; // 2x2 crafting grid (4 slots inside E menu)
 }
 
@@ -167,6 +171,7 @@ export interface Game2Config {
     agility: number;
     attackIntervalSec: number;
     viewRadiusTiles: number;
+    spawnMinDistTiles: number;
     dayAggroTiles: number;
     nightAggroMult: number;
     daySpawnIntervalSec: number;
@@ -261,6 +266,9 @@ export interface Game2State {
   logs: SurvivalLogEntry[];
   nextId: number;
   spawnAccumSec: number;
+  growlCooldownSec: number;
   coopSleepingCount: number;
+  coopSkipReadyCount: number;
   coopPartySize: number;
+  pendingSounds: SoundEvent[];
 }
