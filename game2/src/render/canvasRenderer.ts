@@ -941,7 +941,21 @@ export function renderGame2Canvas(
 
     if (visPoly.length >= 3) {
       // 9b. Opaque-ish dusk fog over wall-occluded exterior (completely hides outside roofs & terrain behind walls!)
+      // Always clip strictly outside the player's current convex room / Safe House interior so room corners never clip!
       ctx.save();
+      ctx.beginPath();
+      ctx.rect(camX - 20, camY - 20, width + 40, height + 40);
+      if (inSafeHouse) {
+        ctx.rect(sh.x - 4, sh.y - 4, sh.w + 8, sh.h + 8);
+      } else if (activeHouse) {
+        for (const room of activeHouse.rooms) {
+          if (room.kind !== 'balcony' && pointInRoom(room, p.x, p.y, 4)) {
+            ctx.rect(room.x - 4, room.y - 4, room.w + 8, room.h + 8);
+          }
+        }
+      }
+      ctx.clip('evenodd');
+
       ctx.fillStyle = 'rgba(11, 16, 14, 0.96)';
       ctx.beginPath();
       ctx.rect(camX - 20, camY - 20, width + 40, height + 40);

@@ -52,6 +52,9 @@ export function computeVisibilityPolygon(
   addVertexAngle(maxX, maxY);
   addVertexAngle(minX, maxY);
 
+  const hSegs: Array<{ y: number; x0: number; x1: number }> = [];
+  const vSegs: Array<{ x: number; y0: number; y1: number }> = [];
+
   // Collect visible-range solid wall segments & their corner angles
   for (const o of obstacles) {
     if (o.kind !== 'wall') continue;
@@ -68,11 +71,24 @@ export function computeVisibilityPolygon(
       { x1: x1, y1: y1, x2: x0, y2: y1 },
       { x1: x0, y1: y1, x2: x0, y2: y0 }
     );
+    hSegs.push({ y: y0, x0, x1 }, { y: y1, x0, x1 });
+    vSegs.push({ x: x0, y0, y1 }, { x: x1, y0, y1 });
 
     addVertexAngle(x0, y0);
     addVertexAngle(x1, y0);
     addVertexAngle(x1, y1);
     addVertexAngle(x0, y1);
+  }
+
+  // Include every horizontal-x-vertical wall intersection (inner 90-degree room corners!)
+  for (let i = 0; i < hSegs.length; i++) {
+    const h = hSegs[i];
+    for (let j = 0; j < vSegs.length; j++) {
+      const v = vSegs[j];
+      if (v.x >= h.x0 - 0.5 && v.x <= h.x1 + 0.5 && h.y >= v.y0 - 0.5 && h.y <= v.y1 + 0.5) {
+        addVertexAngle(v.x, h.y);
+      }
+    }
   }
 
   const hits: Array<{ angle: number; x: number; y: number }> = [];
