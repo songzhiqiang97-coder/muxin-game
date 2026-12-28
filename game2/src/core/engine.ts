@@ -27,7 +27,7 @@ import type {
   ZombieEntity,
 } from './types';
 
-export const GAME2_STATE_VERSION = 4;
+export const GAME2_STATE_VERSION = 5;
 export const TILE_SIZE = 48;
 
 export function emitSound(state: Game2State, ev: SoundEvent): void {
@@ -41,8 +41,8 @@ export function drainPendingSounds(state: Game2State): SoundEvent[] {
   state.pendingSounds.length = 0;
   return out;
 }
-export const MAP_TILES_W = 64;
-export const MAP_TILES_H = 64;
+export const MAP_TILES_W = 72;
+export const MAP_TILES_H = 72;
 const PLAYER_RADIUS = 14;
 const ZOMBIE_RADIUS = 14;
 
@@ -230,19 +230,19 @@ function buildVillageWorld(seed: string): {
     { id: 'sh_sr', kind: 'wall', x: shX + (shW + doorW) / 2, y: shY + shH, w: (shW - doorW) / 2, h: wallT },
   ];
 
-  // 6 multi-room enterable ruined houses (2 of each architectural floorplan, all with 2 open entrances!)
+  // 6 multi-room enterable ruined houses (2 of each architectural floorplan, all with 2 open living-room entrances!)
   const houseSpecs: Array<{ layout: HouseLayoutType; tx: number; ty: number }> = [
-    { layout: '2b1l1k1b', tx: cx - 15, ty: cy - 12 }, // NW inner
-    { layout: '3b1l1k2b', tx: cx + 7, ty: cy - 13 },  // NE inner
-    { layout: '4b2l1k2b', tx: cx - 17, ty: cy + 6 },  // SW inner
-    { layout: '2b1l1k1b', tx: cx + 9, ty: cy + 7 },   // SE inner
-    { layout: '4b2l1k2b', tx: cx - 16, ty: cy - 25 }, // Far NW
-    { layout: '3b1l1k2b', tx: cx + 7, ty: cy + 18 },  // Far SE
+    { layout: '2b1l1k1b', tx: cx - 16, ty: cy - 12 }, // NW inner
+    { layout: '3b1l1k2b', tx: cx + 7, ty: cy - 14 },  // NE inner
+    { layout: '4b2l1k2b', tx: cx - 17, ty: cy + 5 },  // SW inner
+    { layout: '2b1l1k1b', tx: cx + 7, ty: cy + 6 },   // SE inner
+    { layout: '4b2l1k2b', tx: cx - 17, ty: cy - 27 }, // Far NW
+    { layout: '3b1l1k2b', tx: cx + 7, ty: cy + 17 },  // Far SE
   ];
 
   const houses: VillageHouse[] = [];
   houseSpecs.forEach((spec, idx) => {
-    const built = buildVillageHouse(`house_${idx}`, spec.layout, spec.tx, spec.ty, T);
+    const built = buildVillageHouse(`house_${idx}`, spec.layout, spec.tx, spec.ty, T, rng);
     houses.push(built.house);
     obstacles.push(...built.wallObstacles);
   });
@@ -595,6 +595,26 @@ function segmentIntersectsRect(
   }
 
   return tMax >= tMin;
+}
+
+/**
+ * Returns true if NO solid wall (`kind === 'wall'`) blocks the line of sight between (x1, y1) and (x2, y2).
+ * Safe-house front doorway and balcony railings (`fence`) allow vision through them, while solid walls block vision.
+ */
+export function hasWallLineOfSight(
+  state: Game2State,
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number
+): boolean {
+  for (const o of state.obstacles) {
+    if (o.kind !== 'wall') continue;
+    if (segmentIntersectsRect(x1, y1, x2, y2, o.x, o.y, o.w, o.h)) {
+      return false;
+    }
+  }
+  return true;
 }
 
 /**
@@ -1374,9 +1394,9 @@ export function stepGame2(state: Game2State, rawDtSec: number, input: InputState
     if (dist < nearestZombieDistPx) nearestZombieDistPx = dist;
     const speedPx = z.agility * state.tileSize * 0.36;
 
-    // Entering Safe House immediately drops zombie aggro so zombies wander randomly instead of camping the door!
+    // Zombie locks onto player ONLY when inside aggro range AND unobstructed by walls (and player not protected in Safe House)!
     const wasAggro = z.aggroed;
-    z.aggroed = !playerProtectedInSafeHouse && dist <= aggroPx;
+    z.aggroed = !playerProtectedInSafeHouse && dist <= aggroPx && hasWallLineOfSight(state, z.x, z.y, p.x, p.y);
     if (!wasAggro && z.aggroed && state.growlCooldownSec <= 1.5) {
       state.growlCooldownSec = 4.5 + Math.random() * 3.5;
       emitSound(state, 'zombie_growl');

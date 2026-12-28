@@ -92,8 +92,8 @@ export function formatKeyCodeLabel(code: string): string {
   return code;
 }
 
-const SOLO_KEY = 'muxin_game2::v4::solo::default';
-const COOP_KEY = 'muxin_game2::v4::coop::slots';
+const SOLO_KEY = 'muxin_game2::v5::solo::default';
+const COOP_KEY = 'muxin_game2::v5::coop::slots';
 const SETTINGS_KEY = 'muxin_game2::settings::v1';
 
 export class LocalGame2SaveStore implements Game2SaveStore {
@@ -103,9 +103,9 @@ export class LocalGame2SaveStore implements Game2SaveStore {
       if (!raw) return { bestDay: 1, bestKills: 0, updatedAt: '', activeRun: null };
       const parsed = JSON.parse(raw) as Game2SoloSave;
       const run = parsed.activeRun;
-      const validV4 =
+      const validV5 =
         run &&
-        run.version === 4 &&
+        run.version === 5 &&
         run.player &&
         Array.isArray(run.player.hotbar) &&
         run.player.hotbar.length === 9 &&
@@ -118,7 +118,7 @@ export class LocalGame2SaveStore implements Game2SaveStore {
         Array.isArray(run.safeHouse.chest) &&
         run.safeHouse.chest.length === 50 &&
         Array.isArray(run.houses);
-      if (validV4 && run) {
+      if (validV5 && run) {
         if (!Array.isArray(run.pendingSounds)) run.pendingSounds = [];
         if (typeof run.coopSkipReadyCount !== 'number') run.coopSkipReadyCount = 0;
         if (typeof run.growlCooldownSec !== 'number') run.growlCooldownSec = 4;
@@ -130,7 +130,7 @@ export class LocalGame2SaveStore implements Game2SaveStore {
         bestDay: typeof parsed.bestDay === 'number' ? parsed.bestDay : 1,
         bestKills: typeof parsed.bestKills === 'number' ? parsed.bestKills : 0,
         updatedAt: parsed.updatedAt ?? '',
-        activeRun: validV4 ? run : null,
+        activeRun: validV5 ? run : null,
       };
     } catch {
       return { bestDay: 1, bestKills: 0, updatedAt: '', activeRun: null };
