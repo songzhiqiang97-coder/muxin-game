@@ -18,7 +18,15 @@ export type ItemId =
   | 'wood_pickaxe'
   | 'hammer';
 
-export type RoomKind = 'living' | 'bedroom' | 'kitchen' | 'bathroom';
+export type RoomKind =
+  | 'living'
+  | 'master_bedroom'
+  | 'bedroom'
+  | 'kitchen'
+  | 'public_bathroom'
+  | 'ensuite_bathroom'
+  | 'study'
+  | 'balcony';
 export type HouseLayoutType = '2b1l1k1b' | '3b1l1k2b' | '4b2l1k2b';
 
 export interface HouseRoom {
