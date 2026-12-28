@@ -1,13 +1,28 @@
 import { getGame2Config } from '../core/config';
 import { hasWallLineOfSight, isNightTime } from '../core/engine';
 import { getActiveMainHandItem } from '../core/items';
-import type { Game2State, HouseRoom } from '../core/types';
+import type { Game2State, HouseRoom, SafeHouseState, VillageHouse } from '../core/types';
 import { drawPlayerModel, drawZombieModel, getItemTextureImage } from './sprites';
 import { computeVisibilityPolygon } from './visibility';
 
 export interface CameraProjection {
   camX: number;
   camY: number;
+}
+
+// Smooth per-room & safe-house roof fade state (0 = peeled away, 1 = roof closed)
+const roofAlphaMap = new Map<string, number>();
+
+function stepRoofAlpha(key: string, target: number): number {
+  const prev = roofAlphaMap.get(key);
+  if (prev === undefined) {
+    roofAlphaMap.set(key, target);
+    return target;
+  }
+  const next = prev + (target - prev) * 0.22;
+  const clamped = Math.abs(next - target) < 0.015 ? target : next;
+  roofAlphaMap.set(key, clamped);
+  return clamped;
 }
 
 export function computeCamera(width: number, height: number, state: Game2State): CameraProjection {
@@ -19,9 +34,47 @@ export function computeCamera(width: number, height: number, state: Game2State):
   };
 }
 
+function pointInRoom(room: HouseRoom, x: number, y: number, pad = 0): boolean {
+  return x >= room.x - pad && x <= room.x + room.w + pad && y >= room.y - pad && y <= room.y + room.h + pad;
+}
+
+function findPlayerHouse(state: Game2State): VillageHouse | null {
+  const { x, y } = state.player;
+  for (const hs of state.houses) {
+    if (x < hs.x - 16 || x > hs.x + hs.w + 16 || y < hs.y - 16 || y > hs.y + hs.h + 16) continue;
+    for (const room of hs.rooms) {
+      if (room.kind === 'balcony') continue;
+      if (pointInRoom(room, x, y, 2)) return hs;
+    }
+  }
+  return null;
+}
+
+function isRoomVisibleToPlayer(state: Game2State, activeHouse: VillageHouse | null, hs: VillageHouse, room: HouseRoom): boolean {
+  if (room.kind === 'balcony') return true;
+  if (!activeHouse || activeHouse.id !== hs.id) return false;
+
+  const { x: px, y: py } = state.player;
+  if (pointInRoom(room, px, py, 4)) return true;
+
+  // Check line of sight to center + 4 inner-quarter points of this room
+  const insetX = Math.min(22, room.w * 0.25);
+  const insetY = Math.min(22, room.h * 0.25);
+  const samples: Array<[number, number]> = [
+    [room.x + room.w / 2, room.y + room.h / 2],
+    [room.x + insetX, room.y + insetY],
+    [room.x + room.w - insetX, room.y + insetY],
+    [room.x + insetX, room.y + room.h - insetY],
+    [room.x + room.w - insetX, room.y + room.h - insetY],
+  ];
+  for (const [sx, sy] of samples) {
+    if (hasWallLineOfSight(state, px, py, sx, sy)) return true;
+  }
+  return false;
+}
+
 /**
  * Draws unmistakable top-down interior furniture for each room type (ZERO room text labels!).
- * All furniture is neatly tucked away from doorway centers so movement stays effortless.
  */
 function drawRoomFurniture(ctx: CanvasRenderingContext2D, room: HouseRoom): void {
   const { x, y, w, h, kind } = room;
@@ -39,7 +92,7 @@ function drawRoomFurniture(ctx: CanvasRenderingContext2D, room: HouseRoom): void
     ctx.fill();
     ctx.stroke();
 
-    // 3-seat Sofa (left-center facing coffee table)
+    // 3-seat Sofa
     const sx = cx - 42;
     const sy = cy - 26;
     ctx.fillStyle = '#5b6770';
@@ -49,7 +102,6 @@ function drawRoomFurniture(ctx: CanvasRenderingContext2D, room: HouseRoom): void
     ctx.roundRect(sx, sy, 22, 52, 5);
     ctx.fill();
     ctx.stroke();
-    // Sofa backrest & cushions
     ctx.fillStyle = '#47525a';
     ctx.fillRect(sx + 1, sy + 2, 6, 48);
     ctx.fillStyle = '#6f7e8a';
@@ -57,7 +109,7 @@ function drawRoomFurniture(ctx: CanvasRenderingContext2D, room: HouseRoom): void
     ctx.fillRect(sx + 8, sy + 19, 12, 14);
     ctx.fillRect(sx + 8, sy + 34, 12, 14);
 
-    // Wooden Coffee Table (center)
+    // Coffee Table + teacup + magazine
     ctx.fillStyle = '#7c4d2b';
     ctx.strokeStyle = '#3f2310';
     ctx.lineWidth = 1.5;
@@ -65,7 +117,6 @@ function drawRoomFurniture(ctx: CanvasRenderingContext2D, room: HouseRoom): void
     ctx.roundRect(cx - 10, cy - 16, 28, 32, 4);
     ctx.fill();
     ctx.stroke();
-    // Small teacup & magazine on coffee table
     ctx.fillStyle = '#e2e8f0';
     ctx.beginPath();
     ctx.arc(cx + 6, cy - 6, 3.2, 0, Math.PI * 2);
@@ -73,17 +124,17 @@ function drawRoomFurniture(ctx: CanvasRenderingContext2D, room: HouseRoom): void
     ctx.fillStyle = '#cbd5e1';
     ctx.fillRect(cx - 5, cy + 2, 9, 10);
 
-    // Potted Green Plants in corners
+    // Potted Green Plants
     const plants: Array<[number, number]> = [
       [x + 20, y + 20],
       [x + w - 20, y + h - 20],
     ];
     for (const [px, py] of plants) {
-      ctx.fillStyle = '#9a4e2a'; // terracotta pot
+      ctx.fillStyle = '#9a4e2a';
       ctx.beginPath();
       ctx.arc(px, py, 9, 0, Math.PI * 2);
       ctx.fill();
-      ctx.fillStyle = '#2d6a36'; // lush leaves
+      ctx.fillStyle = '#2d6a36';
       for (let a = 0; a < 6; a++) {
         const ang = (a * Math.PI) / 3;
         ctx.beginPath();
@@ -100,14 +151,12 @@ function drawRoomFurniture(ctx: CanvasRenderingContext2D, room: HouseRoom): void
 
   if (kind === 'master_bedroom' || kind === 'bedroom') {
     const isMaster = kind === 'master_bedroom';
-
-    // Bed (large double bed for Master Bedroom; neat single bed for Secondary Bedroom)
     const bedW = isMaster ? 68 : 48;
     const bedH = isMaster ? 56 : 42;
     const bx = x + 16;
     const by = y + (isMaster ? 32 : 16);
 
-    ctx.fillStyle = '#5c341d'; // wood bedframe
+    ctx.fillStyle = '#5c341d';
     ctx.strokeStyle = '#2d180c';
     ctx.lineWidth = 1.6;
     ctx.beginPath();
@@ -115,7 +164,6 @@ function drawRoomFurniture(ctx: CanvasRenderingContext2D, room: HouseRoom): void
     ctx.fill();
     ctx.stroke();
 
-    // Duvet / quilt
     ctx.fillStyle = isMaster ? '#7f3348' : '#3d5a73';
     ctx.beginPath();
     ctx.roundRect(bx + 18, by + 3, bedW - 21, bedH - 6, 4);
@@ -123,7 +171,6 @@ function drawRoomFurniture(ctx: CanvasRenderingContext2D, room: HouseRoom): void
     ctx.fillStyle = isMaster ? '#a14860' : '#527796';
     ctx.fillRect(bx + 18, by + 3, 9, bedH - 6);
 
-    // Pillows (2 for Master, 1 for Secondary)
     ctx.fillStyle = '#e5e7eb';
     if (isMaster) {
       ctx.beginPath();
@@ -136,7 +183,7 @@ function drawRoomFurniture(ctx: CanvasRenderingContext2D, room: HouseRoom): void
       ctx.fill();
     }
 
-    // Nightstand beside the bed (with warm lamp dot)
+    // Nightstand + bedside lamp
     const nx = bx + 2;
     const ny = by + bedH + 6;
     if (ny + 18 < y + h - 8) {
@@ -153,7 +200,7 @@ function drawRoomFurniture(ctx: CanvasRenderingContext2D, room: HouseRoom): void
       ctx.fill();
     }
 
-    // Wardrobe along top-right / far wall
+    // Double Wardrobe
     const ww = isMaster ? 54 : 42;
     const wh = 18;
     const wx = x + w - ww - 14;
@@ -165,7 +212,6 @@ function drawRoomFurniture(ctx: CanvasRenderingContext2D, room: HouseRoom): void
     ctx.roundRect(wx, wy, ww, wh, 3);
     ctx.fill();
     ctx.stroke();
-    // Double wardrobe door seam & brass handles
     ctx.strokeStyle = '#26170e';
     ctx.beginPath();
     ctx.moveTo(wx + ww / 2, wy + 2);
@@ -178,7 +224,6 @@ function drawRoomFurniture(ctx: CanvasRenderingContext2D, room: HouseRoom): void
   }
 
   if (kind === 'kitchen') {
-    // Long Kitchen Countertop along top/left wall with Gas Stove + Frying Pan + Stainless Sink
     const cw = Math.min(w - 22, 86);
     const ch = 22;
     const kx = x + 11;
@@ -192,7 +237,6 @@ function drawRoomFurniture(ctx: CanvasRenderingContext2D, room: HouseRoom): void
     ctx.fill();
     ctx.stroke();
 
-    // Gas Stove plate + 2 dark burners
     ctx.fillStyle = '#1e2426';
     ctx.fillRect(kx + 6, ky + 3, 36, ch - 6);
     ctx.strokeStyle = '#94a3b8';
@@ -201,13 +245,11 @@ function drawRoomFurniture(ctx: CanvasRenderingContext2D, room: HouseRoom): void
     ctx.arc(kx + 16, ky + ch / 2, 5.5, 0, Math.PI * 2);
     ctx.arc(kx + 32, ky + ch / 2, 5.5, 0, Math.PI * 2);
     ctx.stroke();
-    // Frying pan on left burner
     ctx.fillStyle = '#334155';
     ctx.beginPath();
     ctx.arc(kx + 16, ky + ch / 2, 4, 0, Math.PI * 2);
     ctx.fill();
 
-    // Stainless kitchen sink basin
     if (cw >= 68) {
       ctx.fillStyle = '#94a3b8';
       ctx.strokeStyle = '#475569';
@@ -222,7 +264,6 @@ function drawRoomFurniture(ctx: CanvasRenderingContext2D, room: HouseRoom): void
       ctx.fill();
     }
 
-    // Small dining/prep counter if room is tall enough
     if (h >= 120) {
       ctx.fillStyle = '#6b4f3a';
       ctx.strokeStyle = '#36261a';
@@ -236,7 +277,6 @@ function drawRoomFurniture(ctx: CanvasRenderingContext2D, room: HouseRoom): void
   }
 
   if (kind === 'public_bathroom' || kind === 'ensuite_bathroom') {
-    // 1. Glass Corner Shower Enclosure (top-left)
     const shSize = Math.min(34, Math.floor(Math.min(w, h) * 0.36));
     const sx = x + 10;
     const sy = y + 10;
@@ -245,7 +285,6 @@ function drawRoomFurniture(ctx: CanvasRenderingContext2D, room: HouseRoom): void
     ctx.lineWidth = 1.8;
     ctx.fillRect(sx, sy, shSize, shSize);
     ctx.strokeRect(sx, sy, shSize, shSize);
-    // Shower drain & metallic showerhead
     ctx.fillStyle = '#64748b';
     ctx.beginPath();
     ctx.arc(sx + shSize / 2, sy + shSize / 2, 3.2, 0, Math.PI * 2);
@@ -255,18 +294,17 @@ function drawRoomFurniture(ctx: CanvasRenderingContext2D, room: HouseRoom): void
     ctx.arc(sx + 7, sy + 7, 3.5, 0, Math.PI * 2);
     ctx.fill();
 
-    // 2. Ceramic Toilet (top-right)
     const tx = x + w - 28;
     const ty = y + 12;
     ctx.fillStyle = '#e2e8f0';
     ctx.strokeStyle = '#64748b';
     ctx.lineWidth = 1.3;
     ctx.beginPath();
-    ctx.roundRect(tx, ty, 16, 7, 2); // tank
+    ctx.roundRect(tx, ty, 16, 7, 2);
     ctx.fill();
     ctx.stroke();
     ctx.beginPath();
-    ctx.ellipse(tx + 8, ty + 14, 7, 8.5, 0, 0, Math.PI * 2); // bowl
+    ctx.ellipse(tx + 8, ty + 14, 7, 8.5, 0, 0, Math.PI * 2);
     ctx.fill();
     ctx.stroke();
     ctx.fillStyle = '#94a3b8';
@@ -274,7 +312,6 @@ function drawRoomFurniture(ctx: CanvasRenderingContext2D, room: HouseRoom): void
     ctx.ellipse(tx + 8, ty + 14.5, 4, 5, 0, 0, Math.PI * 2);
     ctx.fill();
 
-    // 3. Vanity Sink (bottom-right)
     const vx = x + w - 34;
     const vy = y + h - 26;
     ctx.fillStyle = '#cbd5e1';
@@ -289,12 +326,11 @@ function drawRoomFurniture(ctx: CanvasRenderingContext2D, room: HouseRoom): void
     ctx.ellipse(vx + 12, vy + 8, 7.5, 5, 0, 0, Math.PI * 2);
     ctx.fill();
     ctx.fillStyle = '#64748b';
-    ctx.fillRect(vx + 10.5, vy + 1.5, 3, 4); // faucet
+    ctx.fillRect(vx + 10.5, vy + 1.5, 3, 4);
     return;
   }
 
   if (kind === 'study') {
-    // 1. Bookshelf along bottom wall (with colorful vertical book spines!)
     const bsw = Math.min(w - 28, 74);
     const bsx = x + (w - bsw) / 2;
     const bsy = y + h - 22;
@@ -311,7 +347,6 @@ function drawRoomFurniture(ctx: CanvasRenderingContext2D, room: HouseRoom): void
       ctx.fillRect(bx, bsy + 2.5, 4.5, 9);
     }
 
-    // 2. Study Desk (center-right) + open book
     const dw = 46;
     const dh = 24;
     const dx = x + w - dw - 16;
@@ -323,7 +358,6 @@ function drawRoomFurniture(ctx: CanvasRenderingContext2D, room: HouseRoom): void
     ctx.roundRect(dx, dy, dw, dh, 3);
     ctx.fill();
     ctx.stroke();
-    // Open notebook on desk
     ctx.fillStyle = '#f8fafc';
     ctx.fillRect(dx + 14, dy + 6, 16, 11);
     ctx.strokeStyle = '#94a3b8';
@@ -333,7 +367,6 @@ function drawRoomFurniture(ctx: CanvasRenderingContext2D, room: HouseRoom): void
     ctx.lineTo(dx + 22, dy + 17);
     ctx.stroke();
 
-    // 3. Round Stool / Chair tucked below the desk
     ctx.fillStyle = '#9a6338';
     ctx.strokeStyle = '#3d2412';
     ctx.lineWidth = 1.4;
@@ -345,7 +378,6 @@ function drawRoomFurniture(ctx: CanvasRenderingContext2D, room: HouseRoom): void
   }
 
   if (kind === 'balcony') {
-    // Sunny balcony planter pots along the railing
     const pots: Array<[number, number]> = [
       [x + 22, y + 16],
       [x + w - 22, y + 16],
@@ -363,6 +395,138 @@ function drawRoomFurniture(ctx: CanvasRenderingContext2D, room: HouseRoom): void
   }
 }
 
+/**
+ * Draws a weathered pitched shingle roof section over a ruined house room (with subtle eaves, shingles & ridge!).
+ */
+function drawRoomRoof(
+  ctx: CanvasRenderingContext2D,
+  room: HouseRoom,
+  alpha: number,
+  isInteriorCeiling: boolean
+): void {
+  if (alpha <= 0.01) return;
+  const pad = isInteriorCeiling ? 4 : 6;
+  const rx = room.x - pad;
+  const ry = room.y - pad;
+  const rw = room.w + pad * 2;
+  const rh = room.h + pad * 2;
+
+  ctx.save();
+  ctx.globalAlpha = alpha;
+
+  if (isInteriorCeiling) {
+    // Unseen interior room inside the house you're currently exploring -> clean dark architectural ceiling cap
+    ctx.fillStyle = '#181e1b';
+    ctx.fillRect(rx, ry, rw, rh);
+    ctx.strokeStyle = '#383e3a';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(rx + 1, ry + 1, rw - 2, rh - 2);
+  } else {
+    // Exterior weathered pitched village shingle roof!
+    const grad = ctx.createLinearGradient(rx, ry, rx, ry + rh);
+    grad.addColorStop(0, '#5a4a3f');
+    grad.addColorStop(0.5, '#473a32');
+    grad.addColorStop(1, '#362c26');
+    ctx.fillStyle = grad;
+    ctx.fillRect(rx, ry, rw, rh);
+
+    // Horizontal weathered shingle courses
+    ctx.strokeStyle = 'rgba(20, 14, 10, 0.34)';
+    ctx.lineWidth = 1.2;
+    for (let sy = ry + 12; sy < ry + rh; sy += 12) {
+      ctx.beginPath();
+      ctx.moveTo(rx, sy);
+      ctx.lineTo(rx + rw, sy);
+      ctx.stroke();
+    }
+    // Staggered vertical shingle seams
+    ctx.strokeStyle = 'rgba(20, 14, 10, 0.22)';
+    for (let row = 0, sy = ry; sy < ry + rh; row++, sy += 12) {
+      const offset = (row % 2) * 10;
+      for (let sx = rx + 10 + offset; sx < rx + rw; sx += 20) {
+        ctx.beginPath();
+        ctx.moveTo(sx, sy);
+        ctx.lineTo(sx, Math.min(ry + rh, sy + 12));
+        ctx.stroke();
+      }
+    }
+
+    // Subtle ridge beam highlight along roof middle
+    ctx.strokeStyle = 'rgba(220, 198, 175, 0.22)';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(rx + 4, ry + rh * 0.5);
+    ctx.lineTo(rx + rw - 4, ry + rh * 0.5);
+    ctx.stroke();
+
+    // Crisp dark eaves trim
+    ctx.strokeStyle = '#241d18';
+    ctx.lineWidth = 2.4;
+    ctx.strokeRect(rx + 1, ry + 1, rw - 2, rh - 2);
+  }
+
+  ctx.restore();
+}
+
+/**
+ * Draws the Safe House's cozy green-trimmed shelter roof when the player is outside.
+ */
+function drawSafeHouseRoof(ctx: CanvasRenderingContext2D, sh: SafeHouseState, alpha: number): void {
+  if (alpha <= 0.01) return;
+  const rx = sh.x - 16;
+  const ry = sh.y - 16;
+  const rw = sh.w + 32;
+  const rh = sh.h + 24;
+
+  ctx.save();
+  ctx.globalAlpha = alpha;
+
+  const grad = ctx.createLinearGradient(rx, ry, rx, ry + rh);
+  grad.addColorStop(0, '#5a4938');
+  grad.addColorStop(0.48, '#4a3b2d');
+  grad.addColorStop(1, '#382c21');
+  ctx.fillStyle = grad;
+  ctx.beginPath();
+  ctx.roundRect(rx, ry, rw, rh, 6);
+  ctx.fill();
+
+  // Wooden shingle courses
+  ctx.strokeStyle = 'rgba(18, 12, 8, 0.35)';
+  ctx.lineWidth = 1.2;
+  for (let sy = ry + 14; sy < ry + rh; sy += 14) {
+    ctx.beginPath();
+    ctx.moveTo(rx + 2, sy);
+    ctx.lineTo(rx + rw - 2, sy);
+    ctx.stroke();
+  }
+
+  // Central pitched ridge beam
+  ctx.fillStyle = '#6e5842';
+  ctx.fillRect(rx + 4, ry + rh / 2 - 4, rw - 8, 8);
+  ctx.strokeStyle = '#2d2219';
+  ctx.lineWidth = 1.5;
+  ctx.strokeRect(rx + 4, ry + rh / 2 - 4, rw - 8, 8);
+
+  // Subtle Safe House green trim & eaves border
+  ctx.strokeStyle = sh.durability > 0 ? 'rgba(74, 222, 128, 0.72)' : 'rgba(248, 113, 113, 0.75)';
+  ctx.lineWidth = 2.6;
+  ctx.beginPath();
+  ctx.roundRect(rx + 2, ry + 2, rw - 4, rh - 4, 5);
+  ctx.stroke();
+
+  // Warm lantern marker above the south doorway entrance
+  ctx.fillStyle = 'rgba(250, 204, 21, 0.24)';
+  ctx.beginPath();
+  ctx.arc(sh.doorX, ry + rh - 2, 14, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#fde047';
+  ctx.beginPath();
+  ctx.arc(sh.doorX, ry + rh - 2, 4.5, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.restore();
+}
+
 export function renderGame2Canvas(
   ctx: CanvasRenderingContext2D,
   width: number,
@@ -372,7 +536,41 @@ export function renderGame2Canvas(
   const cfg = getGame2Config();
   const T = state.tileSize;
   const p = state.player;
+  const sh = state.safeHouse;
   const { camX, camY } = computeCamera(width, height, state);
+
+  // Determine indoor context & smooth roof alphas
+  const inSafeHouse = p.inSafeZone;
+  const activeHouse = inSafeHouse ? null : findPlayerHouse(state);
+  const isIndoors = inSafeHouse || activeHouse !== null;
+
+  const safeRoofAlpha = stepRoofAlpha('safehouse', inSafeHouse ? 0 : 1);
+  const roomAlphas = new Map<string, number>();
+  for (const hs of state.houses) {
+    hs.rooms.forEach((room, idx) => {
+      if (room.kind === 'balcony') return;
+      const key = `${hs.id}:${idx}`;
+      const visible = isRoomVisibleToPlayer(state, activeHouse, hs, room);
+      roomAlphas.set(key, stepRoofAlpha(key, visible ? 0 : 1));
+    });
+  }
+
+  const isCoveredByRoof = (x: number, y: number): boolean => {
+    if (safeRoofAlpha > 0.55 && x >= sh.x && x <= sh.x + sh.w && y >= sh.y && y <= sh.y + sh.h) {
+      return true;
+    }
+    for (const hs of state.houses) {
+      if (x < hs.x || x > hs.x + hs.w || y < hs.y || y > hs.y + hs.h) continue;
+      for (let i = 0; i < hs.rooms.length; i++) {
+        const room = hs.rooms[i];
+        if (room.kind === 'balcony') continue;
+        if (pointInRoom(room, x, y, 0)) {
+          return (roomAlphas.get(`${hs.id}:${i}`) ?? 1) > 0.55;
+        }
+      }
+    }
+    return false;
+  };
 
   ctx.save();
   ctx.fillStyle = '#1b221a';
@@ -398,8 +596,20 @@ export function renderGame2Canvas(
     }
   }
 
-  // 2. Safe House interior (wooden planks + bed + 10x5 chest + south doorway)
-  const sh = state.safeHouse;
+  // 1b. Soft natural 2.5D architectural drop shadows around buildings (replaces ugly infinite black wedges!)
+  ctx.fillStyle = 'rgba(0, 0, 0, 0.28)';
+  ctx.fillRect(sh.x - 6, sh.y - 4, sh.w + 26, sh.h + 24);
+  for (const hs of state.houses) {
+    if (hs.x + hs.w < camX - 60 || hs.x > camX + width + 60 || hs.y + hs.h < camY - 60 || hs.y > camY + height + 60) {
+      continue;
+    }
+    for (const room of hs.rooms) {
+      if (room.kind === 'balcony') continue;
+      ctx.fillRect(room.x + 8, room.y + 10, room.w + 4, room.h + 4);
+    }
+  }
+
+  // 2. Safe House interior (wooden planks + bed + 10x5 chest)
   const shIntact = sh.durability > 0;
   ctx.fillStyle = shIntact ? '#493728' : '#382422';
   ctx.fillRect(sh.x, sh.y, sh.w, sh.h);
@@ -464,7 +674,7 @@ export function renderGame2Canvas(
   ctx.fillRect(sh.chestX - 4, chy + sh.chestH * 0.48 - 4, 8, 9);
   ctx.strokeRect(sh.chestX - 4, chy + sh.chestH * 0.48 - 4, 8, 9);
 
-  // 2b. Multi-Room Enterable Ruined Houses (distinct floors + unmistakable furniture, NO text!)
+  // 2b. Multi-Room Enterable Ruined Houses (floors & recognizable furniture, NO text)
   for (const hs of state.houses) {
     if (hs.x + hs.w < camX - 60 || hs.x > camX + width + 60 || hs.y + hs.h < camY - 60 || hs.y > camY + height + 60) {
       continue;
@@ -487,7 +697,6 @@ export function renderGame2Canvas(
       ctx.fillStyle = fill;
       ctx.fillRect(room.x, room.y, room.w, room.h);
 
-      // Floor tiling / wood grain pattern
       ctx.strokeStyle = 'rgba(255,255,255,0.05)';
       ctx.lineWidth = 1;
       if (room.kind === 'master_bedroom' || room.kind === 'bedroom' || room.kind === 'study') {
@@ -520,9 +729,9 @@ export function renderGame2Canvas(
       drawRoomFurniture(ctx, room);
     }
 
-    // Subtle warm threshold highlight at the 2 open living-room entrances
+    // Subtle open-entrance doorway thresholds (visible even under roof eaves!)
     for (const ent of hs.entrances) {
-      ctx.fillStyle = 'rgba(250, 204, 21, 0.14)';
+      ctx.fillStyle = 'rgba(250, 204, 21, 0.22)';
       ctx.fillRect(ent.x, ent.y, ent.w, ent.h);
     }
   }
@@ -536,7 +745,7 @@ export function renderGame2Canvas(
   ctx.strokeRect(sh.doorX - sh.doorW / 2, sh.doorY, sh.doorW, 16);
   ctx.setLineDash([]);
 
-  // 3. Obstacles (solid walls, balcony railings/fences, trees, boulders)
+  // 3. Obstacles (solid walls, balcony railings, trees, boulders)
   for (const o of state.obstacles) {
     if (o.x + o.w < camX - 40 || o.x > camX + width + 40 || o.y + o.h < camY - 40 || o.y > camY + height + 40) {
       continue;
@@ -548,7 +757,6 @@ export function renderGame2Canvas(
       ctx.lineWidth = 1.6;
       ctx.strokeRect(o.x, o.y, o.w, o.h);
     } else if (o.kind === 'fence') {
-      // Balcony outer railing (open sightline over railing!)
       ctx.fillStyle = '#94a3b8';
       ctx.fillRect(o.x, o.y, o.w, o.h);
       ctx.strokeStyle = '#334155';
@@ -603,9 +811,10 @@ export function renderGame2Canvas(
   ctx.stroke();
   ctx.restore();
 
-  // 5. Ground Loot Drops (ONLY drawn when unobstructed by solid walls!)
+  // 5. Ground Loot Drops (strictly hidden behind walls OR under roofs!)
   for (const d of state.drops) {
     if (d.x < camX - 40 || d.x > camX + width + 40 || d.y < camY - 40 || d.y > camY + height + 40) continue;
+    if (isCoveredByRoof(d.x, d.y)) continue;
     if (!hasWallLineOfSight(state, p.x, p.y, d.x, d.y)) continue;
     const pulse = 0.8 + 0.2 * Math.sin(d.ageSec * 5);
     const haloR = 17;
@@ -620,9 +829,10 @@ export function renderGame2Canvas(
     }
   }
 
-  // 6. Articulated Zombie Models (ONLY drawn when unobstructed by solid walls!)
+  // 6. Articulated Zombie Models (strictly hidden behind walls OR under roofs!)
   for (const z of state.zombies) {
     if (z.x < camX - 48 || z.x > camX + width + 48 || z.y < camY - 48 || z.y > camY + height + 48) continue;
+    if (isCoveredByRoof(z.x, z.y)) continue;
     if (!hasWallLineOfSight(state, p.x, p.y, z.x, z.y)) continue;
     drawZombieModel(ctx, z);
   }
@@ -648,47 +858,97 @@ export function renderGame2Canvas(
     ctx.restore();
   }
 
-  // 8. TRUE 2D WALL-OCCLUDED VISIBILITY SHADOW MASK!
-  // Blocks seeing inside rooms through walls AND seeing outside through walls (Safe House included — only doorway sees out!)
-  const visPoly = computeVisibilityPolygon(
-    p.x,
-    p.y,
-    state.obstacles,
-    camX,
-    camY,
-    camX + width,
-    camY + height
-  );
-  if (visPoly.length >= 3) {
-    ctx.save();
-    ctx.fillStyle = 'rgba(7, 10, 9, 0.96)';
-    ctx.beginPath();
-    // Outer viewport rect (clockwise)
-    ctx.rect(camX - 20, camY - 20, width + 40, height + 40);
-    // Cut out the exact visible polygon using evenodd fill rule
-    ctx.moveTo(visPoly[0].x, visPoly[0].y);
-    for (let i = 1; i < visPoly.length; i++) {
-      ctx.lineTo(visPoly[i].x, visPoly[i].y);
-    }
-    ctx.closePath();
-    ctx.fill('evenodd');
-    ctx.restore();
-  }
-
-  // Safe House Door durability status label (kept readable above shadow edge when near/inside)
-  if (hasWallLineOfSight(state, p.x, p.y, sh.doorX, sh.doorY + 4)) {
-    ctx.fillStyle = shIntact ? '#bbf7d0' : '#fecaca';
-    ctx.font = 'bold 11px sans-serif';
-    ctx.textAlign = 'center';
-    ctx.fillText(
-      shIntact ? `房门 ${sh.durability}/${sh.maxDurability}` : '房门已破损！',
-      sh.doorX,
-      sh.doorY + 30
+  // 8. SOFT INDOOR-TO-OUTDOOR FOG SHROUD (ONLY active when inside Safe House or inside a Ruined House!)
+  // Outdoors: ZERO harsh black wedges across the grass — roofs naturally hide building interiors instead!
+  if (isIndoors) {
+    const visPoly = computeVisibilityPolygon(
+      p.x,
+      p.y,
+      state.obstacles,
+      camX,
+      camY,
+      camX + width,
+      camY + height
     );
-    ctx.textAlign = 'left';
+
+    if (visPoly.length >= 3) {
+      // 8a. Soft dusk fog over wall-occluded exterior areas
+      ctx.save();
+      ctx.fillStyle = 'rgba(11, 16, 14, 0.88)';
+      ctx.beginPath();
+      ctx.rect(camX - 20, camY - 20, width + 40, height + 40);
+      ctx.moveTo(visPoly[0].x, visPoly[0].y);
+      for (let i = 1; i < visPoly.length; i++) {
+        ctx.lineTo(visPoly[i].x, visPoly[i].y);
+      }
+      ctx.closePath();
+      ctx.fill('evenodd');
+      ctx.restore();
+
+      // 8b. Gentle radial feathering over the outdoor doorway sight cone so it melts softly into fog
+      // (clipped strictly OUTSIDE the current building so the room interior stays 100% crisp & bright!)
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(camX - 20, camY - 20, width + 40, height + 40);
+      if (inSafeHouse) {
+        ctx.rect(sh.x - 16, sh.y - 16, sh.w + 32, sh.h + 32);
+      } else if (activeHouse) {
+        for (const room of activeHouse.rooms) {
+          ctx.rect(room.x - 6, room.y - 6, room.w + 12, room.h + 12);
+        }
+      }
+      ctx.clip('evenodd');
+
+      const softGrad = ctx.createRadialGradient(p.x, p.y, T * 3.2, p.x, p.y, T * 7.8);
+      softGrad.addColorStop(0, 'rgba(11, 16, 14, 0)');
+      softGrad.addColorStop(0.65, 'rgba(11, 16, 14, 0.45)');
+      softGrad.addColorStop(1, 'rgba(11, 16, 14, 0.88)');
+      ctx.fillStyle = softGrad;
+      ctx.fillRect(camX - 20, camY - 20, width + 40, height + 40);
+      ctx.restore();
+    }
   }
 
-  // 9. Floating Combat/Loot Texts
+  // 9. WEATHERED PITCHED ROOFS (Smoothly peel away when you enter a building/room, close cleanly when outside!)
+  drawSafeHouseRoof(ctx, sh, safeRoofAlpha);
+
+  for (const hs of state.houses) {
+    if (hs.x + hs.w < camX - 60 || hs.x > camX + width + 60 || hs.y + hs.h < camY - 60 || hs.y > camY + height + 60) {
+      continue;
+    }
+    const insideThisHouse = activeHouse?.id === hs.id;
+    hs.rooms.forEach((room, idx) => {
+      if (room.kind === 'balcony') return;
+      const alpha = roomAlphas.get(`${hs.id}:${idx}`) ?? 1;
+      if (alpha > 0.01) {
+        drawRoomRoof(ctx, room, alpha, insideThisHouse);
+      }
+    });
+
+    // When roof is ON (player outside), paint clean entrance markers at the 2 open doorways so exits are easy to spot!
+    if (!insideThisHouse) {
+      for (const ent of hs.entrances) {
+        ctx.fillStyle = 'rgba(250, 204, 21, 0.35)';
+        ctx.fillRect(ent.x, ent.y, ent.w, ent.h);
+        ctx.strokeStyle = 'rgba(254, 240, 138, 0.65)';
+        ctx.lineWidth = 1.4;
+        ctx.strokeRect(ent.x, ent.y, ent.w, ent.h);
+      }
+    }
+  }
+
+  // Safe House Door durability status label
+  ctx.fillStyle = shIntact ? '#bbf7d0' : '#fecaca';
+  ctx.font = 'bold 11px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText(
+    shIntact ? `房门 ${sh.durability}/${sh.maxDurability}` : '房门已破损！',
+    sh.doorX,
+    sh.doorY + 30
+  );
+  ctx.textAlign = 'left';
+
+  // 10. Floating Combat/Loot Texts
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   for (const f of state.floats) {
@@ -703,7 +963,7 @@ export function renderGame2Canvas(
   ctx.globalAlpha = 1;
   ctx.restore();
 
-  // 10. Night Lighting Vignette Overlay
+  // 11. Night Lighting Vignette Overlay
   if (isNightTime(state)) {
     const pxScreen = p.x - camX;
     const pyScreen = p.y - camY;
