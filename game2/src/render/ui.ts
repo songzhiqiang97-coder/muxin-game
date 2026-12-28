@@ -305,13 +305,44 @@ export class DoomsdayApp {
     this.root.innerHTML = `
       <div class="g2-viewport">
         <canvas id="game2Canvas"></canvas>
-        <div class="g2-topbar" id="g2Topbar"></div>
+        <div class="g2-topbar" id="g2Topbar" style="display:none">
+          <div class="g2-top-group" id="g2TopChips"></div>
+          <div class="g2-top-group" id="g2TopActions">
+            <button id="g2BagBtn" class="g2-btn" type="button">🎒 背包 (E)</button>
+            <button id="g2PauseBtn" class="g2-btn" type="button">⏸️ 暂停 (Esc)</button>
+            <button id="g2SaveBtn" class="g2-btn" type="button">💾 存档</button>
+            <button id="g2ResetBtn" class="g2-btn" type="button">🔄 重开</button>
+          </div>
+        </div>
         <div id="g2ToastSlot"></div>
         <div class="g2-world-overlay" id="g2WorldOverlay"></div>
         <div class="g2-bottom-hud" id="g2BottomHud"></div>
         <div id="g2ModalSlot"></div>
       </div>
     `;
+
+    this.root.querySelector('#g2BagBtn')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.toggleBackpack();
+    });
+    this.root.querySelector('#g2PauseBtn')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.togglePause();
+    });
+    this.root.querySelector('#g2SaveBtn')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (this.screenMode !== 'playing' || this.state.status !== 'playing') return;
+      this.clearMovementInput();
+      this.bagOpen = false;
+      this.chestOpen = false;
+      this.pendingOverwriteSlot = null;
+      this.subModal = 'save_slots';
+      this.syncModal();
+    });
+    this.root.querySelector('#g2ResetBtn')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.requestReset('ingame');
+    });
 
     this.canvas = this.root.querySelector<HTMLCanvasElement>('#game2Canvas');
     this.ctx = this.canvas?.getContext('2d') ?? null;
@@ -799,7 +830,7 @@ export class DoomsdayApp {
     }
 
     if (this.screenMode !== 'playing') {
-      if (topbar) topbar.innerHTML = '';
+      if (topbar) topbar.style.display = 'none';
       if (bottomHud) bottomHud.innerHTML = '';
       return;
     }
@@ -815,10 +846,12 @@ export class DoomsdayApp {
     const pauseKeyLbl = formatKeyCodeLabel(this.settings.keys.pause);
     const swapKeyLbl = formatKeyCodeLabel(this.settings.keys.swapHand);
 
-    // 1. Floating Topbar (Pause button right next to Backpack!)
+    // 1. Floating Topbar (DOM-stable action buttons; only update left status chips & hotkey labels!)
     if (topbar) {
-      topbar.innerHTML = `
-        <div class="g2-top-group">
+      topbar.style.display = 'flex';
+      const topChips = topbar.querySelector<HTMLElement>('#g2TopChips');
+      if (topChips) {
+        topChips.innerHTML = `
           <span class="g2-chip ${night ? 'night' : 'day'}">${night ? '🌙' : '☀️'} 第 ${s.day} 天 · ${clk.phase} ${clk.remainingText}</span>
           <span class="g2-chip ${p.inSafeZone && s.safeHouse.durability > 0 ? 'safe' : 'danger'}">
             ${p.inSafeZone && s.safeHouse.durability > 0 ? `🏠 安全屋 · 房门 ${s.safeHouse.durability}/${s.safeHouse.maxDurability}` : s.safeHouse.durability <= 0 ? '🚨 房门已破损' : '⚠️ 村落危险区'}
@@ -826,24 +859,14 @@ export class DoomsdayApp {
           <span class="g2-chip">🧟 丧尸 ${s.zombies.length} · 击杀 ${s.kills}</span>
           ${p.poison ? `<span class="g2-chip poison">☠️ 中毒 ${Math.ceil(p.poison.remainingSec)}s</span>` : ''}
           ${isGame2TunerConnected() ? `<span class="g2-chip tuner">🔧 修改器已连</span>` : ''}
-        </div>
-        <div class="g2-top-group">
-          <button id="g2BagBtn" class="g2-btn">🎒 背包 (${bagKeyLbl})</button>
-          <button id="g2PauseBtn" class="g2-btn">⏸️ 暂停 (${pauseKeyLbl})</button>
-          <button id="g2SaveBtn" class="g2-btn">💾 存档</button>
-          <button id="g2ResetBtn" class="g2-btn">🔄 重开</button>
-        </div>
-      `;
-      topbar.querySelector('#g2BagBtn')?.addEventListener('click', () => this.toggleBackpack());
-      topbar.querySelector('#g2PauseBtn')?.addEventListener('click', () => this.togglePause());
-      topbar.querySelector('#g2SaveBtn')?.addEventListener('click', () => {
-        if (this.state.status !== 'playing') return;
-        this.clearMovementInput();
-        this.pendingOverwriteSlot = null;
-        this.subModal = 'save_slots';
-        this.syncModal();
-      });
-      topbar.querySelector('#g2ResetBtn')?.addEventListener('click', () => this.requestReset('ingame'));
+        `;
+      }
+      const bagBtn = topbar.querySelector<HTMLButtonElement>('#g2BagBtn');
+      const pauseBtn = topbar.querySelector<HTMLButtonElement>('#g2PauseBtn');
+      const expectedBag = `🎒 背包 (${bagKeyLbl})`;
+      const expectedPause = `⏸️ 暂停 (${pauseKeyLbl})`;
+      if (bagBtn && bagBtn.textContent !== expectedBag) bagBtn.textContent = expectedBag;
+      if (pauseBtn && pauseBtn.textContent !== expectedPause) pauseBtn.textContent = expectedPause;
     }
 
     // 2. Immersive Bottom HUD (1-9 hotbar + R off-hand = 10 quick slots!)
