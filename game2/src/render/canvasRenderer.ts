@@ -900,15 +900,16 @@ export function renderGame2Canvas(
     );
 
     if (visPoly.length >= 3) {
-      // 9a. Dusk fog clipped strictly OUTSIDE the entire active suite / Safe House interior
+      // 9a. Dusk fog clipped strictly OUTSIDE the non-overlapping rooms of the active suite / Safe House
+      //     (exact room rects have ZERO overlap so evenodd never inverts along interior partition walls!)
       ctx.save();
       ctx.beginPath();
       ctx.rect(camX - 20, camY - 20, width + 40, height + 40);
       if (inSafeHouse) {
-        ctx.rect(sh.x - 16, sh.y - 16, sh.w + 32, sh.h + 32);
+        ctx.rect(sh.x, sh.y, sh.w, sh.h);
       } else if (activeHouse) {
         for (const room of activeHouse.rooms) {
-          ctx.rect(room.x - 6, room.y - 6, room.w + 12, room.h + 12);
+          ctx.rect(room.x, room.y, room.w, room.h);
         }
       }
       ctx.clip('evenodd');
@@ -931,6 +932,27 @@ export function renderGame2Canvas(
       ctx.fillStyle = softGrad;
       ctx.fillRect(camX - 20, camY - 20, width + 40, height + 40);
       ctx.restore();
+
+      // 9c. Redraw the active building's own interior & exterior walls crisply on top so ZERO walls look darkened!
+      const wallPrefix = inSafeHouse ? 'sh_' : activeHouse ? `${activeHouse.id}_` : '';
+      if (wallPrefix) {
+        for (const o of state.obstacles) {
+          if (!o.id.startsWith(wallPrefix)) continue;
+          if (o.kind === 'wall') {
+            ctx.fillStyle = '#6b6359';
+            ctx.fillRect(o.x, o.y, o.w, o.h);
+            ctx.strokeStyle = '#3b352f';
+            ctx.lineWidth = 1.6;
+            ctx.strokeRect(o.x, o.y, o.w, o.h);
+          } else if (o.kind === 'fence') {
+            ctx.fillStyle = '#94a3b8';
+            ctx.fillRect(o.x, o.y, o.w, o.h);
+            ctx.strokeStyle = '#334155';
+            ctx.lineWidth = 1.4;
+            ctx.strokeRect(o.x, o.y, o.w, o.h);
+          }
+        }
+      }
     }
   }
 
