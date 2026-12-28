@@ -1,0 +1,413 @@
+import type { ItemId, PlayerEntity, ZombieEntity } from '../core/types';
+import { getActiveMainHandItem } from '../core/items';
+
+/**
+ * Hand-crafted local vector textures for every material, food, water, medicine, weapon & armor.
+ * Zero external network URLs -> 100% offline .exe compatible!
+ */
+export const ITEM_SVG: Record<ItemId, string> = {
+  rice: `<svg viewBox="0 0 40 40" xmlns="http://www.w3.org/2000/svg">
+    <path d="M12 11 Q20 7 28 11 L31 31 Q20 36 9 31 Z" fill="#c7a97b" stroke="#6b5234" stroke-width="2"/>
+    <path d="M13 12 Q20 15 27 12" fill="none" stroke="#8c6d46" stroke-width="2"/>
+    <ellipse cx="20" cy="11" rx="7" ry="3.2" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.2"/>
+    <circle cx="17" cy="10.5" r="1.2" fill="#e2e8f0"/><circle cx="21" cy="11.5" r="1.3" fill="#fff"/>
+    <circle cx="23.5" cy="10.2" r="1.1" fill="#e2e8f0"/>
+    <rect x="13" y="19" width="14" height="7" rx="2" fill="#efe2c6" opacity="0.85"/>
+    <text x="20" y="25" text-anchor="middle" font-size="6.5" font-weight="900" fill="#6b5234">米</text>
+  </svg>`,
+
+  flour: `<svg viewBox="0 0 40 40" xmlns="http://www.w3.org/2000/svg">
+    <path d="M11 12 L15 7 L25 7 L29 12 L31 32 Q20 36 9 32 Z" fill="#e7dcc8" stroke="#8a795d" stroke-width="2"/>
+    <path d="M12 13 H28" stroke="#b45309" stroke-width="2.2"/>
+    <path d="M20 17 V29 M17 20 L20 18 L23 20 M17 24 L20 22 L23 24" stroke="#ca8a04" stroke-width="1.8" fill="none" stroke-linecap="round"/>
+  </svg>`,
+
+  water_bottle: `<svg viewBox="0 0 40 40" xmlns="http://www.w3.org/2000/svg">
+    <rect x="16" y="4" width="8" height="4.5" rx="1.5" fill="#1d4ed8" stroke="#1e3a8a" stroke-width="1.3"/>
+    <path d="M15 9 H25 L27 14 V33 Q27 36 24 36 H16 Q13 36 13 33 V14 Z" fill="#38bdf8" fill-opacity="0.88" stroke="#0284c7" stroke-width="2"/>
+    <path d="M15 18 H25 V27 H15 Z" fill="#e0f2fe" fill-opacity="0.8"/>
+    <path d="M17 12 V32" stroke="#ffffff" stroke-opacity="0.65" stroke-width="2" stroke-linecap="round"/>
+    <path d="M20 20 Q23 23.5 20 25.5 Q17 23.5 20 20 Z" fill="#0284c7"/>
+  </svg>`,
+
+  wood: `<svg viewBox="0 0 40 40" xmlns="http://www.w3.org/2000/svg">
+    <g transform="rotate(-18 20 20)">
+      <rect x="5" y="10" width="28" height="9" rx="3" fill="#854d27" stroke="#451a03" stroke-width="1.8"/>
+      <ellipse cx="32" cy="14.5" rx="3" ry="4.5" fill="#d6a77a" stroke="#451a03" stroke-width="1.5"/>
+      <circle cx="32" cy="14.5" r="1.4" fill="#854d27"/>
+      <rect x="7" y="20" width="28" height="9" rx="3" fill="#713f12" stroke="#451a03" stroke-width="1.8"/>
+      <ellipse cx="34" cy="24.5" rx="3" ry="4.5" fill="#e6be94" stroke="#451a03" stroke-width="1.5"/>
+      <path d="M11 14 H25 M13 24 H27" stroke="#5c2d16" stroke-width="1.2"/>
+    </g>
+    <rect x="17" y="10" width="4" height="20" rx="1" fill="#d97706" stroke="#78350f" stroke-width="1"/>
+  </svg>`,
+
+  stone: `<svg viewBox="0 0 40 40" xmlns="http://www.w3.org/2000/svg">
+    <polygon points="9,28 7,18 15,10 27,11 34,20 31,30 19,33" fill="#78716c" stroke="#292524" stroke-width="2" stroke-linejoin="round"/>
+    <polygon points="15,10 27,11 24,20 13,18" fill="#a8a29e"/>
+    <polygon points="24,20 34,20 31,30 19,33" fill="#57534e"/>
+    <path d="M13 18 L19 33 M24 20 L27 11" stroke="#44403c" stroke-width="1.3"/>
+  </svg>`,
+
+  bandage: `<svg viewBox="0 0 40 40" xmlns="http://www.w3.org/2000/svg">
+    <rect x="7" y="12" width="26" height="16" rx="5" fill="#f8fafc" stroke="#94a3b8" stroke-width="2"/>
+    <rect x="13" y="12" width="14" height="16" fill="#e2e8f0"/>
+    <path d="M20 15 V25 M15 20 H25" stroke="#ef4444" stroke-width="3" stroke-linecap="round"/>
+  </svg>`,
+
+  antidote: `<svg viewBox="0 0 40 40" xmlns="http://www.w3.org/2000/svg">
+    <rect x="16" y="5" width="8" height="4" rx="1" fill="#92400e"/>
+    <path d="M17 9 V15 L10 30 Q9 34 13 35 H27 Q31 34 30 30 L23 15 V9 Z" fill="#1e293b" stroke="#94a3b8" stroke-width="2"/>
+    <path d="M13 24 L11 31 Q11 33 14 33 H26 Q29 33 29 31 L27 24 Z" fill="#4ade80"/>
+    <circle cx="18" cy="29" r="1.5" fill="#dcfce7"/><circle cx="23" cy="27" r="1.1" fill="#dcfce7"/>
+  </svg>`,
+
+  white_armor: `<svg viewBox="0 0 40 40" xmlns="http://www.w3.org/2000/svg">
+    <path d="M11 8 L16 6 L20 10 L24 6 L29 8 L35 15 L30 20 L28 18 V33 H12 V18 L10 20 L5 15 Z" fill="#e2e8f0" stroke="#475569" stroke-width="2" stroke-linejoin="round"/>
+    <path d="M15 12 H25 V23 L20 27 L15 23 Z" fill="#f8fafc" stroke="#94a3b8" stroke-width="1.4"/>
+    <path d="M12 28 H28" stroke="#64748b" stroke-width="2.2"/>
+    <rect x="18" y="26.5" width="4" height="3.2" rx="0.8" fill="#cbd5e1" stroke="#475569" stroke-width="1"/>
+  </svg>`,
+
+  white_knife: `<svg viewBox="0 0 40 40" xmlns="http://www.w3.org/2000/svg">
+    <g transform="rotate(-42 20 20)">
+      <path d="M20 4 L24.5 11 V23 H15.5 V11 Z" fill="#e2e8f0" stroke="#475569" stroke-width="1.8" stroke-linejoin="round"/>
+      <path d="M20 5 V22" stroke="#ffffff" stroke-width="1.5"/>
+      <rect x="13" y="23" width="14" height="3" rx="1" fill="#64748b" stroke="#1e293b" stroke-width="1.2"/>
+      <rect x="17" y="26" width="6" height="10" rx="1.5" fill="#78350f" stroke="#292524" stroke-width="1.5"/>
+      <path d="M17 29 H23 M17 32 H23" stroke="#b45309" stroke-width="1.2"/>
+    </g>
+  </svg>`,
+};
+
+// Cached Image objects so Canvas can draw the crisp SVG textures at 60fps
+const imageCache: Partial<Record<ItemId, HTMLImageElement>> = {};
+
+export function getItemTextureImage(itemId: ItemId): HTMLImageElement | null {
+  if (typeof Image === 'undefined') return null;
+  const cached = imageCache[itemId];
+  if (cached) return cached.complete ? cached : null;
+  const img = new Image();
+  img.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(ITEM_SVG[itemId])}`;
+  imageCache[itemId] = img;
+  return null;
+}
+
+/**
+ * Draws an articulated top-down Survivor model (boots, backpack, white chest armor, arms, knife & head).
+ */
+export function drawPlayerModel(ctx: CanvasRenderingContext2D, p: PlayerEntity): void {
+  const hasArmor = p.equipment.chestArmor !== null && (p.equipment.chestArmor.durability ?? 0) > 0;
+  const mainItem = getActiveMainHandItem(p);
+  const hasKnife = mainItem !== null && mainItem.itemId === 'white_knife' && (mainItem.durability ?? 0) > 0;
+
+  ctx.save();
+  ctx.translate(p.x, p.y);
+
+  // Poison toxic ring
+  if (p.poison) {
+    ctx.strokeStyle = 'rgba(163, 230, 53, 0.85)';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.arc(0, 0, 22, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+
+  // Sleeping pose on bed
+  if (p.isSleeping) {
+    ctx.fillStyle = hasArmor ? '#e2e8f0' : '#4b5563';
+    ctx.beginPath();
+    ctx.roundRect(-14, -9, 26, 18, 6);
+    ctx.fill();
+    ctx.strokeStyle = '#1e293b';
+    ctx.lineWidth = 1.6;
+    ctx.stroke();
+    // Head resting on pillow (left side)
+    ctx.fillStyle = '#f2c9a0';
+    ctx.beginPath();
+    ctx.arc(-18, 0, 8.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#27201c';
+    ctx.beginPath();
+    ctx.arc(-20, 0, 7.5, Math.PI * 0.45, Math.PI * 1.55);
+    ctx.fill();
+    ctx.font = 'bold 13px sans-serif';
+    ctx.fillStyle = '#93c5fd';
+    ctx.textAlign = 'center';
+    ctx.fillText('💤 休息中', 0, -24);
+    ctx.restore();
+    return;
+  }
+
+  // Ground shadow
+  ctx.fillStyle = 'rgba(0,0,0,0.38)';
+  ctx.beginPath();
+  ctx.ellipse(0, 5, 16, 12, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.rotate(p.facingAngle);
+
+  const stride = p.isMoving ? Math.sin(p.walkPhase) * 5.5 : 0;
+
+  // 1. Animated boots/feet
+  ctx.fillStyle = '#292524';
+  ctx.beginPath();
+  ctx.roundRect(-3 + stride, -9, 8, 5, 2);
+  ctx.roundRect(-3 - stride, 4, 8, 5, 2);
+  ctx.fill();
+
+  // 2. Survival Backpack slung on back (negative X is behind player)
+  ctx.fillStyle = '#785a3c';
+  ctx.strokeStyle = '#3b2919';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.roundRect(-15, -9, 8, 18, 3);
+  ctx.fill();
+  ctx.stroke();
+  // Rolled sleeping mat strap on backpack
+  ctx.fillStyle = '#4d7c0f';
+  ctx.fillRect(-16.5, -7, 3, 14);
+
+  // 3. Shoulders & Torso (White Tactical Chest Armor vs rugged dark brown survival coat)
+  ctx.fillStyle = p.hitFlashSec > 0 ? '#fca5a5' : hasArmor ? '#e5e7eb' : '#5c4033';
+  ctx.strokeStyle = hasArmor ? '#475569' : '#291c15';
+  ctx.lineWidth = 1.8;
+  ctx.beginPath();
+  ctx.roundRect(-8, -13, 14, 26, 6);
+  ctx.fill();
+  ctx.stroke();
+
+  if (hasArmor) {
+    // Chest armor plate detail & tactical shoulder pads
+    ctx.fillStyle = '#f8fafc';
+    ctx.fillRect(-5, -10, 8, 20);
+    ctx.strokeStyle = '#64748b';
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.moveTo(-6, -9);
+    ctx.lineTo(4, -9);
+    ctx.moveTo(-6, 9);
+    ctx.lineTo(4, 9);
+    ctx.stroke();
+  }
+
+  // 4. Left Arm (off-hand side = negative Y)
+  ctx.fillStyle = hasArmor ? '#cbd5e1' : '#6b4c3b';
+  ctx.strokeStyle = '#1e293b';
+  ctx.lineWidth = 1.3;
+  ctx.beginPath();
+  ctx.roundRect(-1, -15, 11, 5, 2.5);
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = '#f2c9a0'; // left hand
+  ctx.beginPath();
+  ctx.arc(10, -12.5, 2.8, 0, Math.PI * 2);
+  ctx.fill();
+
+  // 5. Right Arm + Knife (animated swing on attack!)
+  const swingProgress = p.slashAnimSec > 0 ? 1 - p.slashAnimSec / 0.2 : 0;
+  const armSwingAngle = p.slashAnimSec > 0 ? -0.9 + swingProgress * 1.9 : 0;
+  ctx.save();
+  ctx.translate(1, 11);
+  ctx.rotate(armSwingAngle);
+  ctx.fillStyle = hasArmor ? '#cbd5e1' : '#6b4c3b';
+  ctx.strokeStyle = '#1e293b';
+  ctx.lineWidth = 1.3;
+  ctx.beginPath();
+  ctx.roundRect(-2, -2.5, 12, 5.2, 2.5);
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = '#f2c9a0'; // right hand
+  ctx.beginPath();
+  ctx.arc(10.5, 0, 2.9, 0, Math.PI * 2);
+  ctx.fill();
+
+  if (hasKnife) {
+    // Detailed survival knife held forward!
+    ctx.fillStyle = '#78350f';
+    ctx.fillRect(9, -1.6, 5, 3.2);
+    ctx.fillStyle = '#475569';
+    ctx.fillRect(13.5, -3.2, 2, 6.4);
+    ctx.fillStyle = '#f8fafc';
+    ctx.beginPath();
+    ctx.moveTo(15.5, -2.1);
+    ctx.lineTo(27, 0);
+    ctx.lineTo(15.5, 2.1);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = '#64748b';
+    ctx.lineWidth = 0.9;
+    ctx.stroke();
+  }
+  ctx.restore();
+
+  // 6. Head + Hair + Eyes facing forward (+X)
+  ctx.fillStyle = '#f2c9a0';
+  ctx.strokeStyle = '#3f2e21';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.arc(1, 0, 8.2, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  // Survivor hair cap on back/top of head
+  ctx.fillStyle = '#271e1a';
+  ctx.beginPath();
+  ctx.arc(-0.8, 0, 8.1, Math.PI * 0.48, Math.PI * 1.52);
+  ctx.closePath();
+  ctx.fill();
+
+  // Tactical headband
+  ctx.strokeStyle = p.inSafeZone ? '#4ade80' : '#38bdf8';
+  ctx.lineWidth = 1.8;
+  ctx.beginPath();
+  ctx.arc(1, 0, 7.6, -0.7, 0.7);
+  ctx.stroke();
+
+  // Eyes
+  ctx.fillStyle = '#111827';
+  ctx.beginPath();
+  ctx.arc(5.6, -2.6, 1.2, 0, Math.PI * 2);
+  ctx.arc(5.6, 2.6, 1.2, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.restore();
+}
+
+/**
+ * Draws an articulated top-down shambling Zombie model (hunched body, torn clothes, outstretched clawed arms, glowing red eyes).
+ */
+export function drawZombieModel(ctx: CanvasRenderingContext2D, z: ZombieEntity): void {
+  ctx.save();
+  ctx.translate(z.x, z.y);
+
+  // Ground shadow
+  ctx.fillStyle = 'rgba(0,0,0,0.36)';
+  ctx.beginPath();
+  ctx.ellipse(0, 6, 15, 10, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.save();
+  ctx.rotate(z.facingAngle);
+
+  const shamble = Math.sin(z.walkPhase) * 3.8;
+  const lunge = z.lungeAnimSec > 0 ? 6 : 0;
+
+  // 1. Shambling feet
+  ctx.fillStyle = '#1f2937';
+  ctx.beginPath();
+  ctx.roundRect(-4 + shamble, -8, 7, 4.5, 2);
+  ctx.roundRect(-4 - shamble, 3.5, 7, 4.5, 2);
+  ctx.fill();
+
+  // 2. Outstretched undead arms reaching forward!
+  ctx.fillStyle = z.hitFlashSec > 0 ? '#ffffff' : '#658354';
+  ctx.strokeStyle = '#24331d';
+  ctx.lineWidth = 1.3;
+  // Left reaching arm
+  ctx.beginPath();
+  ctx.roundRect(1, -13.5, 14 + lunge, 4.6, 2.2);
+  ctx.fill();
+  ctx.stroke();
+  // Right reaching arm (slightly offset for eerie asymmetry)
+  ctx.beginPath();
+  ctx.roundRect(0, 8.8, 13 + lunge, 4.6, 2.2);
+  ctx.fill();
+  ctx.stroke();
+
+  // Claws / bloodied fingertips
+  ctx.fillStyle = '#7f1d1d';
+  ctx.beginPath();
+  ctx.arc(15.5 + lunge, -11.2, 2.2, 0, Math.PI * 2);
+  ctx.arc(13.5 + lunge, 11.1, 2.2, 0, Math.PI * 2);
+  ctx.fill();
+
+  // 3. Hunched torso in torn dark apocalyptic rags
+  ctx.fillStyle = z.hitFlashSec > 0 ? '#ffffff' : '#3d453b';
+  ctx.strokeStyle = z.aggroed ? '#991b1b' : '#1f2922';
+  ctx.lineWidth = 1.7;
+  ctx.beginPath();
+  ctx.roundRect(-8, -12, 14, 24, 5);
+  ctx.fill();
+  ctx.stroke();
+
+  // Blood stain & torn shirt patch
+  ctx.fillStyle = 'rgba(153, 27, 27, 0.72)';
+  ctx.beginPath();
+  ctx.arc(-1, 3, 3.8, 0, Math.PI * 2);
+  ctx.fill();
+
+  // 4. Decaying undead head
+  ctx.fillStyle = z.hitFlashSec > 0 ? '#ffffff' : '#7ea36b';
+  ctx.strokeStyle = '#26381f';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.arc(2, shamble * 0.18, 7.8, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  // Patchy decaying hair
+  ctx.fillStyle = '#262924';
+  ctx.beginPath();
+  ctx.arc(0, shamble * 0.18, 7.2, Math.PI * 0.65, Math.PI * 1.45);
+  ctx.fill();
+
+  // Glowing crimson eyes when aggroed (pale sickly yellow when wandering)
+  ctx.fillStyle = z.aggroed ? '#ff2a2a' : '#d9f99d';
+  ctx.beginPath();
+  ctx.arc(6.2, -2.5 + shamble * 0.18, 1.9, 0, Math.PI * 2);
+  ctx.arc(6.2, 2.5 + shamble * 0.18, 1.9, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.restore();
+
+  // Overhead HP bar (unrotated)
+  const hpPct = Math.max(0, z.hp / z.maxHp);
+  ctx.fillStyle = 'rgba(0,0,0,0.75)';
+  ctx.fillRect(-16, -25, 32, 5);
+  ctx.fillStyle = '#ef4444';
+  ctx.fillRect(-15, -24, 30 * hpPct, 3);
+
+  ctx.restore();
+}
+
+/** Front-facing character preview SVG shown inside the MC-style E backpack modal! */
+export function renderSurvivorPaperDollSvg(hasArmor: boolean, hasKnife: boolean): string {
+  return `<svg viewBox="0 0 90 120" xmlns="http://www.w3.org/2000/svg" class="mc-doll-svg">
+    <ellipse cx="45" cy="110" rx="22" ry="6" fill="rgba(0,0,0,0.45)"/>
+    <!-- Legs -->
+    <rect x="32" y="76" width="11" height="30" rx="4" fill="#334155" stroke="#0f172a" stroke-width="2"/>
+    <rect x="47" y="76" width="11" height="30" rx="4" fill="#334155" stroke="#0f172a" stroke-width="2"/>
+    <rect x="30" y="99" width="14" height="8" rx="3" fill="#292524"/>
+    <rect x="46" y="99" width="14" height="8" rx="3" fill="#292524"/>
+    <!-- Left Arm -->
+    <rect x="15" y="42" width="11" height="34" rx="5" fill="${hasArmor ? '#cbd5e1' : '#6b4c3b'}" stroke="#1e293b" stroke-width="2"/>
+    <circle cx="20.5" cy="76" r="4.5" fill="#f2c9a0"/>
+    <!-- Right Arm + Knife -->
+    <rect x="64" y="42" width="11" height="34" rx="5" fill="${hasArmor ? '#cbd5e1' : '#6b4c3b'}" stroke="#1e293b" stroke-width="2"/>
+    <circle cx="69.5" cy="76" r="4.5" fill="#f2c9a0"/>
+    ${
+      hasKnife
+        ? `<g transform="translate(72,72) rotate(25)">
+            <rect x="-2" y="-3" width="4" height="9" rx="1" fill="#78350f"/>
+            <polygon points="-2.5,6 2.5,6 0,22" fill="#f8fafc" stroke="#475569" stroke-width="1"/>
+          </g>`
+        : ''
+    }
+    <!-- Torso / White Chest Armor -->
+    <rect x="27" y="40" width="36" height="40" rx="7" fill="${hasArmor ? '#e2e8f0' : '#5c4033'}" stroke="${hasArmor ? '#475569' : '#291c15'}" stroke-width="2.2"/>
+    ${
+      hasArmor
+        ? `<path d="M33 45 H57 V64 L45 71 L33 64 Z" fill="#f8fafc" stroke="#94a3b8" stroke-width="1.5"/>
+           <rect x="27" y="68" width="36" height="5" fill="#64748b"/>
+           <rect x="41" y="67" width="8" height="7" rx="1.5" fill="#cbd5e1" stroke="#334155" stroke-width="1.2"/>`
+        : `<path d="M45 41 V78" stroke="#3f2a1d" stroke-width="2"/>`
+    }
+    <!-- Head -->
+    <circle cx="45" cy="24" r="15" fill="#f2c9a0" stroke="#3f2e21" stroke-width="2"/>
+    <path d="M30 22 Q32 7 45 8 Q59 7 60 22 Q53 15 45 16 Q37 15 30 22 Z" fill="#271e1a"/>
+    <circle cx="39.5" cy="25" r="2" fill="#111827"/>
+    <circle cx="50.5" cy="25" r="2" fill="#111827"/>
+    <path d="M41 32 Q45 34.5 49 32" stroke="#7c2d12" stroke-width="1.6" fill="none" stroke-linecap="round"/>
+  </svg>`;
+}

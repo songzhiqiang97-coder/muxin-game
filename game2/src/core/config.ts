@@ -14,7 +14,7 @@ export function createDefaultGame2Config(): Game2Config {
       maxSanity: 100,
       maxFood: 100,
       maxWater: 100,
-      sanityDrainPerMin: 10,
+      sanityDrainPerMin: 5,
       foodDrainPerMin: 5, // 1 per 12s
       waterDrainPerMin: 5, // 1 per 12s
       safeHpRegenPerMin: 5,
@@ -45,7 +45,6 @@ export function createDefaultGame2Config(): Game2Config {
     armor: {
       whiteDef: 10,
       whiteMaxDurability: 10,
-      whiteBagSlots: 8,
       dropChancePct: 3,
       dropMinDurPct: 20,
       dropMaxDurPct: 50,

@@ -25,8 +25,8 @@ export interface Game2SaveStore {
   deleteCoop(slotId: string): void;
 }
 
-const SOLO_KEY = 'muxin_game2::v1::solo::default';
-const COOP_KEY = 'muxin_game2::v1::coop::slots';
+const SOLO_KEY = 'muxin_game2::v2::solo::default';
+const COOP_KEY = 'muxin_game2::v2::coop::slots';
 
 export class LocalGame2SaveStore implements Game2SaveStore {
   loadSolo(): Game2SoloSave {
@@ -38,7 +38,7 @@ export class LocalGame2SaveStore implements Game2SaveStore {
         bestDay: typeof parsed.bestDay === 'number' ? parsed.bestDay : 1,
         bestKills: typeof parsed.bestKills === 'number' ? parsed.bestKills : 0,
         updatedAt: parsed.updatedAt ?? '',
-        activeRun: parsed.activeRun && parsed.activeRun.version === 1 ? parsed.activeRun : null,
+        activeRun: parsed.activeRun && parsed.activeRun.version === 2 ? parsed.activeRun : null,
       };
     } catch {
       return { bestDay: 1, bestKills: 0, updatedAt: '', activeRun: null };

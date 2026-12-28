@@ -8,7 +8,7 @@
     "maxSanity": 100,
     "maxFood": 100,
     "maxWater": 100,
-    "sanityDrainPerMin": 10,
+    "sanityDrainPerMin": 5,
     "foodDrainPerMin": 5,
     "waterDrainPerMin": 5,
     "safeHpRegenPerMin": 5,
@@ -39,7 +39,6 @@
   "armor": {
     "whiteDef": 10,
     "whiteMaxDurability": 10,
-    "whiteBagSlots": 8,
     "dropChancePct": 3,
     "dropMinDurPct": 20,
     "dropMaxDurPct": 50,

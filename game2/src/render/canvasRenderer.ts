@@ -1,30 +1,40 @@
 import { getGame2Config } from '../core/config';
 import { isNightTime } from '../core/engine';
-import { ITEM_META } from '../core/items';
+import { getActiveMainHandItem, ITEM_META } from '../core/items';
 import type { Game2State } from '../core/types';
+import { drawPlayerModel, drawZombieModel, getItemTextureImage } from './sprites';
+
+export interface CameraProjection {
+  camX: number;
+  camY: number;
+}
+
+export function computeCamera(width: number, height: number, state: Game2State): CameraProjection {
+  const worldW = state.mapTilesW * state.tileSize;
+  const worldH = state.mapTilesH * state.tileSize;
+  return {
+    camX: Math.max(0, Math.min(worldW - width, state.player.x - width / 2)),
+    camY: Math.max(0, Math.min(worldH - height, state.player.y - height / 2)),
+  };
+}
 
 export function renderGame2Canvas(
   ctx: CanvasRenderingContext2D,
   width: number,
   height: number,
   state: Game2State
-): void {
+): CameraProjection {
   const cfg = getGame2Config();
   const T = state.tileSize;
   const p = state.player;
-  const worldW = state.mapTilesW * T;
-  const worldH = state.mapTilesH * T;
-
-  // Camera centered smoothly on player, clamped to village bounds
-  const camX = Math.max(0, Math.min(worldW - width, p.x - width / 2));
-  const camY = Math.max(0, Math.min(worldH - height, p.y - height / 2));
+  const { camX, camY } = computeCamera(width, height, state);
 
   ctx.save();
   ctx.fillStyle = '#1b221a';
   ctx.fillRect(0, 0, width, height);
   ctx.translate(-Math.round(camX), -Math.round(camY));
 
-  // 1. Ground tiles (weathered village grass + crossroads)
+  // 1. Ground tiles (weathered village grass + dirt crossroads)
   const startCol = Math.max(0, Math.floor(camX / T));
   const endCol = Math.min(state.mapTilesW - 1, Math.ceil((camX + width) / T));
   const startRow = Math.max(0, Math.floor(camY / T));
@@ -36,24 +46,19 @@ export function renderGame2Canvas(
     for (let c = startCol; c <= endCol; c++) {
       const isRoad = Math.abs(c - cx) <= 1 || Math.abs(r - cy) <= 1;
       const checker = (r + c) % 2 === 0;
-      if (isRoad) {
-        ctx.fillStyle = checker ? '#3a332a' : '#352e26';
-      } else {
-        ctx.fillStyle = checker ? '#232e21' : '#1f291d';
-      }
+      ctx.fillStyle = isRoad ? (checker ? '#3a332a' : '#352e26') : checker ? '#232e21' : '#1f291d';
       ctx.fillRect(c * T, r * T, T, T);
       ctx.strokeStyle = 'rgba(255,255,255,0.03)';
       ctx.strokeRect(c * T, r * T, T, T);
     }
   }
 
-  // 2. Safe House interior (no roof, warm wooden planks + bed + safe glow!)
+  // 2. Safe House interior (no roof, wooden planks + detailed bed + front door)
   const sh = state.safeHouse;
   const shIntact = sh.durability > 0;
   ctx.fillStyle = shIntact ? '#493728' : '#382422';
   ctx.fillRect(sh.x, sh.y, sh.w, sh.h);
 
-  // Wooden plank lines
   ctx.strokeStyle = 'rgba(0,0,0,0.22)';
   ctx.lineWidth = 1;
   for (let y = sh.y + 16; y < sh.y + sh.h; y += 16) {
@@ -63,23 +68,29 @@ export function renderGame2Canvas(
     ctx.stroke();
   }
 
-  // Safe zone inner border glow
   ctx.strokeStyle = shIntact ? 'rgba(74, 222, 128, 0.55)' : 'rgba(248, 113, 113, 0.65)';
   ctx.lineWidth = 3;
   ctx.strokeRect(sh.x + 3, sh.y + 3, sh.w - 6, sh.h - 6);
 
-  // Camp bed inside top-left corner of Safe House
-  ctx.fillStyle = '#7c2d12';
-  ctx.fillRect(sh.x + 18, sh.y + 18, 66, 36);
-  ctx.fillStyle = '#e2e8f0';
-  ctx.fillRect(sh.x + 22, sh.y + 22, 16, 28);
-  ctx.fillStyle = '#9a3412';
-  ctx.fillRect(sh.x + 42, sh.y + 22, 38, 28);
-  ctx.fillStyle = 'rgba(255,255,255,0.75)';
-  ctx.font = 'bold 11px sans-serif';
-  ctx.fillText('🛏️ 休息区', sh.x + 20, sh.y + 68);
+  // Detailed Camp Bed inside Safe House
+  const bx = sh.bedX - sh.bedW / 2;
+  const by = sh.bedY - sh.bedH / 2;
+  ctx.fillStyle = '#5c2d16';
+  ctx.beginPath();
+  ctx.roundRect(bx - 3, by - 3, sh.bedW + 6, sh.bedH + 6, 6);
+  ctx.fill();
+  ctx.fillStyle = '#e2e8f0'; // pillow
+  ctx.beginPath();
+  ctx.roundRect(bx + 3, by + 4, 20, sh.bedH - 8, 4);
+  ctx.fill();
+  ctx.fillStyle = '#9a3412'; // warm blanket
+  ctx.beginPath();
+  ctx.roundRect(bx + 26, by + 3, sh.bedW - 29, sh.bedH - 6, 4);
+  ctx.fill();
+  ctx.fillStyle = '#c2410c';
+  ctx.fillRect(bx + 26, by + 3, 8, sh.bedH - 6);
 
-  // Safe House Front Door threshold (south wall gap)
+  // Safe House Front Door threshold
   ctx.fillStyle = shIntact ? 'rgba(74, 222, 128, 0.22)' : 'rgba(239, 68, 68, 0.28)';
   ctx.fillRect(sh.doorX - sh.doorW / 2, sh.doorY - 2, sh.doorW, 20);
   ctx.strokeStyle = shIntact ? '#4ade80' : '#ef4444';
@@ -91,13 +102,13 @@ export function renderGame2Canvas(
   ctx.font = 'bold 11px sans-serif';
   ctx.textAlign = 'center';
   ctx.fillText(
-    shIntact ? `安全屋房门 ${sh.durability}/${sh.maxDurability}` : '⚠️ 房门已破损！',
+    shIntact ? `房门 ${sh.durability}/${sh.maxDurability}` : '房门已破损！',
     sh.doorX,
     sh.doorY + 30
   );
   ctx.textAlign = 'left';
 
-  // 3. Obstacles (walls, village huts, trees, rocks)
+  // 3. Obstacles (walls, village ruins, trees, boulders)
   for (const o of state.obstacles) {
     if (o.x + o.w < camX - 40 || o.x > camX + width + 40 || o.y + o.h < camY - 40 || o.y > camY + height + 40) {
       continue;
@@ -145,9 +156,9 @@ export function renderGame2Canvas(
     }
   }
 
-  // 4. Subtle 5-tile vision radius ring (shows spawn-exclusion boundary!)
+  // 4. Subtle 5-tile vision radius ring
   ctx.save();
-  ctx.strokeStyle = 'rgba(148, 163, 184, 0.16)';
+  ctx.strokeStyle = 'rgba(148, 163, 184, 0.14)';
   ctx.setLineDash([8, 8]);
   ctx.lineWidth = 1.5;
   ctx.beginPath();
@@ -155,100 +166,38 @@ export function renderGame2Canvas(
   ctx.stroke();
   ctx.restore();
 
-  // 5. Ground Loot Drops
+  // 5. Ground Loot Drops (using our crisp hand-crafted item textures!)
   for (const d of state.drops) {
     const meta = ITEM_META[d.item.itemId];
     const pulse = 0.8 + 0.2 * Math.sin(d.ageSec * 5);
-    ctx.fillStyle = `rgba(250, 204, 21, ${0.22 * pulse})`;
+    ctx.fillStyle = `rgba(250, 204, 21, ${0.24 * pulse})`;
     ctx.beginPath();
-    ctx.arc(d.x, d.y, 15, 0, Math.PI * 2);
+    ctx.arc(d.x, d.y, 17, 0, Math.PI * 2);
     ctx.fill();
-    ctx.font = '18px sans-serif';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(meta.icon, d.x, d.y);
+    const img = getItemTextureImage(d.item.itemId);
+    if (img) {
+      ctx.drawImage(img, d.x - 14, d.y - 14, 28, 28);
+    }
     ctx.font = 'bold 10px sans-serif';
     ctx.fillStyle = '#fef08a';
+    ctx.textAlign = 'center';
     const durStr = d.item.durability !== undefined ? `(${d.item.durability})` : '';
-    ctx.fillText(`${meta.name}${durStr}`, d.x, d.y + 18);
+    ctx.fillText(`${meta.name}${durStr}`, d.x, d.y + 21);
   }
 
-  // 6. Zombies
+  // 6. Articulated Zombie Models
   for (const z of state.zombies) {
-    if (z.x < camX - 40 || z.x > camX + width + 40 || z.y < camY - 40 || z.y > camY + height + 40) continue;
-
-    // Shadow
-    ctx.fillStyle = 'rgba(0,0,0,0.35)';
-    ctx.beginPath();
-    ctx.ellipse(z.x, z.y + 11, 13, 6, 0, 0, Math.PI * 2);
-    ctx.fill();
-
-    // Zombie body
-    ctx.fillStyle = z.hitFlashSec > 0 ? '#ffffff' : z.aggroed ? '#5f8a52' : '#4a6646';
-    ctx.beginPath();
-    ctx.arc(z.x, z.y, 13, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.strokeStyle = z.aggroed ? '#ef4444' : '#263824';
-    ctx.lineWidth = 2;
-    ctx.stroke();
-
-    // Eyes facing player
-    const ang = Math.atan2(p.y - z.y, p.x - z.x);
-    const ex = z.x + Math.cos(ang) * 6;
-    const ey = z.y + Math.sin(ang) * 6;
-    ctx.fillStyle = z.aggroed ? '#ff2a2a' : '#d9f99d';
-    ctx.beginPath();
-    ctx.arc(ex - Math.sin(ang) * 3.5, ey + Math.cos(ang) * 3.5, 2.2, 0, Math.PI * 2);
-    ctx.arc(ex + Math.sin(ang) * 3.5, ey - Math.cos(ang) * 3.5, 2.2, 0, Math.PI * 2);
-    ctx.fill();
-
-    // HP bar
-    const hpPct = Math.max(0, z.hp / z.maxHp);
-    ctx.fillStyle = 'rgba(0,0,0,0.75)';
-    ctx.fillRect(z.x - 16, z.y - 23, 32, 5);
-    ctx.fillStyle = '#ef4444';
-    ctx.fillRect(z.x - 15, z.y - 22, 30 * hpPct, 3);
+    if (z.x < camX - 48 || z.x > camX + width + 48 || z.y < camY - 48 || z.y > camY + height + 48) continue;
+    drawZombieModel(ctx, z);
   }
 
-  // 7. Player Survivor Sprite
-  ctx.fillStyle = 'rgba(0,0,0,0.38)';
-  ctx.beginPath();
-  ctx.ellipse(p.x, p.y + 12, 14, 6, 0, 0, Math.PI * 2);
-  ctx.fill();
+  // 7. Articulated Player Survivor Model + Melee Slash Arc VFX
+  drawPlayerModel(ctx, p);
 
-  // Poison aura
-  if (p.poison) {
-    ctx.strokeStyle = 'rgba(163, 230, 53, 0.85)';
-    ctx.lineWidth = 3;
-    ctx.beginPath();
-    ctx.arc(p.x, p.y, 20, 0, Math.PI * 2);
-    ctx.stroke();
-  }
-
-  // Player body (white vest if wearing white armor!)
-  const hasArmor = p.equipment.bodyArmor !== null && (p.equipment.bodyArmor.durability ?? 0) > 0;
-  ctx.fillStyle = p.hitFlashSec > 0 ? '#fca5a5' : hasArmor ? '#e2e8f0' : '#c08457';
-  ctx.beginPath();
-  ctx.arc(p.x, p.y, 14, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.strokeStyle = p.inSafeZone ? '#4ade80' : '#38bdf8';
-  ctx.lineWidth = 2.5;
-  ctx.stroke();
-
-  // Direction indicator / knife blade
-  const hasKnife = p.equipment.mainHand !== null && (p.equipment.mainHand.durability ?? 0) > 0;
-  const kx = p.x + Math.cos(p.facingAngle) * 18;
-  const ky = p.y + Math.sin(p.facingAngle) * 18;
-  ctx.strokeStyle = hasKnife ? '#f8fafc' : '#fde68a';
-  ctx.lineWidth = hasKnife ? 3.5 : 2.5;
-  ctx.beginPath();
-  ctx.moveTo(p.x + Math.cos(p.facingAngle) * 10, p.y + Math.sin(p.facingAngle) * 10);
-  ctx.lineTo(kx + Math.cos(p.facingAngle) * (hasKnife ? 8 : 3), ky + Math.sin(p.facingAngle) * (hasKnife ? 8 : 3));
-  ctx.stroke();
-
-  // Melee Slash Arc VFX
   if (p.slashAnimSec > 0) {
-    const alpha = Math.min(1, p.slashAnimSec / 0.18);
+    const mainItem = getActiveMainHandItem(p);
+    const hasKnife = mainItem !== null && mainItem.itemId === 'white_knife' && (mainItem.durability ?? 0) > 0;
+    const alpha = Math.min(1, p.slashAnimSec / 0.2);
     const rangePx = (hasKnife ? cfg.weapon.knifeRangeTiles : 1.15) * T;
     ctx.save();
     ctx.strokeStyle = `rgba(254, 240, 138, ${alpha * 0.9})`;
@@ -261,14 +210,6 @@ export function renderGame2Canvas(
     ctx.fill();
     ctx.stroke();
     ctx.restore();
-  }
-
-  // Sleeping Zzz icon
-  if (p.isSleeping) {
-    ctx.font = 'bold 14px sans-serif';
-    ctx.fillStyle = '#93c5fd';
-    ctx.textAlign = 'center';
-    ctx.fillText('💤 休息中...', p.x, p.y - 24);
   }
 
   // 8. Floating Combat/Loot Texts
@@ -286,9 +227,8 @@ export function renderGame2Canvas(
   ctx.globalAlpha = 1;
   ctx.restore();
 
-  // 9. Day / Night Atmospheric Lighting Overlay (screen-space)
-  const night = isNightTime(state);
-  if (night) {
+  // 9. Night Lighting Vignette Overlay
+  if (isNightTime(state)) {
     const pxScreen = p.x - camX;
     const pyScreen = p.y - camY;
     const grad = ctx.createRadialGradient(
@@ -299,10 +239,12 @@ export function renderGame2Canvas(
       pyScreen,
       cfg.zombie.viewRadiusTiles * T * 1.25
     );
-    grad.addColorStop(0, 'rgba(10, 16, 32, 0.14)');
-    grad.addColorStop(0.65, 'rgba(8, 12, 26, 0.58)');
+    grad.addColorStop(0, 'rgba(10, 16, 32, 0.12)');
+    grad.addColorStop(0.65, 'rgba(8, 12, 26, 0.56)');
     grad.addColorStop(1, 'rgba(4, 7, 16, 0.84)');
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, width, height);
   }
+
+  return { camX, camY };
 }

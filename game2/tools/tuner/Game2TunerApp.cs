@@ -19,7 +19,7 @@ namespace Game2Tuner
         public double maxSanity = 100;
         public double maxFood = 100;
         public double maxWater = 100;
-        public double sanityDrainPerMin = 10;
+        public double sanityDrainPerMin = 5;
         public double foodDrainPerMin = 5;
         public double waterDrainPerMin = 5;
         public double safeHpRegenPerMin = 5;
@@ -54,7 +54,6 @@ namespace Game2Tuner
     {
         public double whiteDef = 10;
         public int whiteMaxDurability = 10;
-        public int whiteBagSlots = 8;
         public double dropChancePct = 3;
         public double dropMinDurPct = 20;
         public double dropMaxDurPct = 50;
@@ -263,9 +262,8 @@ namespace Game2Tuner
 
             tabs.TabPages.Add(MakeGridTab("3. 装备属性", new[]
             {
-                Tuple.Create("a.whiteDef", "白色防具防御力", 0m, 200m, 1m, 0),
-                Tuple.Create("a.whiteMaxDurability", "白色防具满耐久", 1m, 500m, 1m, 0),
-                Tuple.Create("a.whiteBagSlots", "白色防具物品栏格数", 2m, 32m, 1m, 0),
+                Tuple.Create("a.whiteDef", "白色胸甲防御力", 0m, 200m, 1m, 0),
+                Tuple.Create("a.whiteMaxDurability", "白色胸甲满耐久", 1m, 500m, 1m, 0),
                 Tuple.Create("a.dropChancePct", "丧尸掉落装备概率(%)", 0m, 100m, 1m, 1),
                 Tuple.Create("a.dropMinDurPct", "掉落最低耐久(%)", 1m, 100m, 5m, 0),
                 Tuple.Create("a.dropMaxDurPct", "掉落最高耐久(%)", 1m, 100m, 5m, 0),
@@ -470,7 +468,6 @@ namespace Game2Tuner
 
             SetVal("a.whiteDef", _cfg.armor.whiteDef);
             SetVal("a.whiteMaxDurability", _cfg.armor.whiteMaxDurability);
-            SetVal("a.whiteBagSlots", _cfg.armor.whiteBagSlots);
             SetVal("a.dropChancePct", _cfg.armor.dropChancePct);
             SetVal("a.dropMinDurPct", _cfg.armor.dropMinDurPct);
             SetVal("a.dropMaxDurPct", _cfg.armor.dropMaxDurPct);
@@ -561,7 +558,6 @@ namespace Game2Tuner
 
             _cfg.armor.whiteDef = GetVal("a.whiteDef");
             _cfg.armor.whiteMaxDurability = (int)GetVal("a.whiteMaxDurability");
-            _cfg.armor.whiteBagSlots = (int)GetVal("a.whiteBagSlots");
             _cfg.armor.dropChancePct = GetVal("a.dropChancePct");
             _cfg.armor.dropMinDurPct = GetVal("a.dropMinDurPct");
             _cfg.armor.dropMaxDurPct = GetVal("a.dropMaxDurPct");

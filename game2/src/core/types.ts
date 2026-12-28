@@ -24,9 +24,8 @@ export interface ItemStack {
 }
 
 export interface PlayerEquipment {
-  mainHand: ItemStack | null;  // 1 slot: weapon (starter: white_knife)
-  offHand: ItemStack | null;   // 1 slot: future shield/flashlight
-  bodyArmor: ItemStack | null; // 1 slot: armor (starter: white_armor -> +8 bag slots)
+  offHand: ItemStack | null;    // 1 slot (swap with active hotbar slot via F!)
+  chestArmor: ItemStack | null; // 1 slot (currently White Chest Armor only)
 }
 
 export interface PoisonState {
@@ -39,6 +38,8 @@ export interface PlayerEntity {
   x: number;
   y: number;
   facingAngle: number;
+  walkPhase: number;
+  isMoving: boolean;
   hp: number;
   maxHp: number;
   sanity: number;
@@ -58,13 +59,18 @@ export interface PlayerEntity {
   isSleeping: boolean;
   inSafeZone: boolean;
   equipment: PlayerEquipment;
-  bag: Array<ItemStack | null>; // Dynamic size driven by armor slots (8 for white armor)
+  hotbar: Array<ItemStack | null>;    // Fixed 10 slots (keys 1-9, 0) — independent of armor!
+  selectedHotbarIndex: number;        // 0..9 (active Main Hand item!)
+  backpack: Array<ItemStack | null>;  // Fixed 20 slots (5x4 grid, opened with E)
+  craftGrid: Array<ItemStack | null>; // 2x2 crafting grid (4 slots inside E menu)
 }
 
 export interface ZombieEntity {
   id: string;
   x: number;
   y: number;
+  facingAngle: number;
+  walkPhase: number;
   hp: number;
   maxHp: number;
   atk: number;
@@ -72,6 +78,7 @@ export interface ZombieEntity {
   agility: number;
   attackCooldownSec: number;
   hitFlashSec: number;
+  lungeAnimSec: number;
   aggroed: boolean;
   wanderAngle: number;
   wanderTimerSec: number;
@@ -90,18 +97,22 @@ export interface GroundDrop {
 export interface WorldObstacle {
   id: string;
   kind: 'wall' | 'hut' | 'tree' | 'rock' | 'fence';
-  x: number; // world px
+  x: number;
   y: number;
   w: number;
   h: number;
 }
 
 export interface SafeHouseState {
-  x: number; // interior bounds in world px
+  x: number;
   y: number;
   w: number;
   h: number;
-  doorX: number; // center of front door
+  bedX: number; // world center of bed
+  bedY: number;
+  bedW: number;
+  bedH: number;
+  doorX: number; // world center of front door
   doorY: number;
   doorW: number;
   durability: number;
@@ -129,7 +140,6 @@ export interface SurvivalLogEntry {
 
 export interface Game2Config {
   version: number;
-  // 1. 玩家属性
   player: {
     baseAtk: number;
     baseDef: number;
@@ -150,7 +160,6 @@ export interface Game2Config {
     safeHouseDrainPerMin: number;
     repairDoorDurability: number;
   };
-  // 2. 丧尸属性 & 昼夜刷新
   zombie: {
     hp: number;
     atk: number;
@@ -165,19 +174,16 @@ export interface Game2Config {
     maxAlive: number;
     dayDurationSec: number;
     nightDurationSec: number;
-    timeScale: number; // 1.0 = real time (10m day / 10m night); tunable for fast testing
+    timeScale: number;
   };
-  // 3. 装备属性
   armor: {
     whiteDef: number;
     whiteMaxDurability: number;
-    whiteBagSlots: number;
     dropChancePct: number;
     dropMinDurPct: number;
     dropMaxDurPct: number;
-    synthBonusMult: number; // 1.25 -> (4 + 4) * 1.25 = 10
+    synthBonusMult: number;
   };
-  // 4. 武器属性
   weapon: {
     knifeAtk: number;
     knifeMaxDurability: number;
@@ -188,7 +194,6 @@ export interface Game2Config {
     dropMaxDurPct: number;
     synthBonusMult: number;
   };
-  // 5. 材料
   material: {
     woodDropPct: number;
     stoneDropPct: number;
@@ -196,7 +201,6 @@ export interface Game2Config {
     repairDoorWoodCost: number;
     repairDoorStoneCost: number;
   };
-  // 6. 食物
   food: {
     riceDropPct: number;
     flourDropPct: number;
@@ -204,13 +208,11 @@ export interface Game2Config {
     flourRestore: number;
     maxStack: number;
   };
-  // 7. 水
   water: {
     waterDropPct: number;
     waterRestore: number;
     maxStack: number;
   };
-  // 8. 药品
   medicine: {
     bandageDropPct: number;
     antidoteDropPct: number;
@@ -245,7 +247,7 @@ export interface Game2State {
   mapTilesW: number;
   mapTilesH: number;
   day: number;
-  timeInCycleSec: number; // 0 .. (dayDuration + nightDuration)
+  timeInCycleSec: number;
   totalElapsedSec: number;
   status: 'playing' | 'dead';
   deathReason: string;
@@ -259,7 +261,6 @@ export interface Game2State {
   logs: SurvivalLogEntry[];
   nextId: number;
   spawnAccumSec: number;
-  /** Multiplayer sleep readiness hook (solo always [true]; coop skips night only when all ready) */
   coopSleepingCount: number;
   coopPartySize: number;
 }
