@@ -1,0 +1,17 @@
+{
+  "name": "doomsday-village-game2",
+  "private": true,
+  "version": "0.1.0",
+  "description": "末日孤村 (Doomsday Village) — 第三人称俯视末日生存闯关游戏",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "typescript": "^5.8.2",
+    "vite": "^6.2.0"
+  }
+}
