@@ -1,4 +1,3 @@
-import Peer, { type DataConnection } from 'peerjs';
 import type { RoleId } from '../core/types';
 import type {
   CoopAction,
@@ -7,35 +6,63 @@ import type {
   CoopNetPacket,
   CoopRoomState,
 } from './coopTypes';
+import { MqttWsClient } from './mqttWs';
 
-const PEER_PREFIX = 'muxin-relic-trial-';
+const PUBLIC_DEMO_URL = 'https://songzhiqiang97-coder.github.io/muxin-game-demo/';
+const TOPIC_PREFIX = 'muxin_relic_trial/v2/room';
 
-const ICE_SERVERS: RTCIceServer[] = [
-  { urls: 'stun:stun.miwifi.com:3478' },
-  { urls: 'stun:stun.qq.com:3478' },
-  { urls: 'stun:stun.cloudflare.com:3478' },
-  { urls: 'stun:stun.l.google.com:19302' },
+interface RelayBroker {
+  codePrefix: 'E' | 'H';
+  label: string;
+  url: string;
+}
+
+const RELAY_BROKERS: RelayBroker[] = [
+  { codePrefix: 'E', label: '线路1(EMQX)', url: 'wss://broker.emqx.io:8084/mqtt' },
+  { codePrefix: 'H', label: '线路2(HiveMQ)', url: 'wss://broker.hivemq.com:8884/mqtt' },
 ];
 
-export function generateRoomCode(): string {
+type WireEnvelope =
+  | { from: string; to?: string; pkt: CoopNetPacket }
+  | { from: string; pkt: { kind: 'bye' } };
+
+function makeClientId(): string {
+  return `mx_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+}
+
+export function generateRoomCode(prefix: 'E' | 'H' = 'E'): string {
   const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-  let out = '';
-  for (let i = 0; i < 5; i++) {
+  let out = prefix;
+  for (let i = 0; i < 4; i++) {
     out += chars[Math.floor(Math.random() * chars.length)];
   }
   return out;
 }
 
 export function buildInviteUrl(roomCode: string): string {
-  const url = new URL(window.location.href);
-  url.searchParams.set('room', roomCode.toUpperCase());
-  return url.toString();
+  const cleanCode = roomCode.trim().toUpperCase();
+  try {
+    const loc = window.location;
+    // If host is running locally on localhost/127.0.0.1, point invite link to the public online demo URL!
+    if (loc.hostname === 'localhost' || loc.hostname === '127.0.0.1' || loc.protocol === 'file:') {
+      return `${PUBLIC_DEMO_URL}?room=${encodeURIComponent(cleanCode)}`;
+    }
+    const url = new URL(loc.href);
+    url.searchParams.set('room', cleanCode);
+    return url.toString();
+  } catch {
+    return `${PUBLIC_DEMO_URL}?room=${encodeURIComponent(cleanCode)}`;
+  }
 }
 
 export function readRoomCodeFromUrl(): string {
   try {
     const url = new URL(window.location.href);
-    return (url.searchParams.get('room') ?? '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8);
+    return (url.searchParams.get('room') ?? '')
+      .trim()
+      .toUpperCase()
+      .replace(/[^A-Z0-9]/g, '')
+      .slice(0, 8);
   } catch {
     return '';
   }
@@ -50,14 +77,20 @@ export interface CoopNetCallbacks {
 }
 
 /**
- * Host-authoritative WebRTC P2P multiplayer session powered by PeerJS.
- * Works directly on static hosting (GitHub Pages / local Vite) with zero backend server!
+ * Host-authoritative multiplayer transport over pure WSS (MQTT-over-WebSocket) relay.
+ * Works through symmetric NAT, mobile 4G/5G, cross-ISP (Telecom/Unicom/Mobile), and firewalls
+ * with zero backend server to host!
  */
 export class CoopNetSession {
-  private peer: Peer | null = null;
-  private hostConn: DataConnection | null = null;
-  private guestConns: Map<string, DataConnection> = new Map(); // playerId -> conn
+  private client: MqttWsClient | null = null;
+  private clientId = makeClientId();
+  private retryHelloTimer: ReturnType<typeof setInterval> | null = null;
+  private joinTimeoutTimer: ReturnType<typeof setTimeout> | null = null;
+  private joinedConfirmed = false;
   private cb: CoopNetCallbacks;
+
+  // Map guest clientId -> playerId ('p2' | 'p3')
+  private guestClientMap: Map<string, string> = new Map();
 
   public isHost = false;
   public localPlayerId = 'p1';
@@ -68,30 +101,42 @@ export class CoopNetSession {
     this.cb = cb;
   }
 
-  public destroy(): void {
-    try {
-      this.hostConn?.close();
-    } catch {
-      // ignore
+  private toHostTopic(roomCode: string): string {
+    return `${TOPIC_PREFIX}/${roomCode}/c2h`;
+  }
+
+  private fromHostTopic(roomCode: string): string {
+    return `${TOPIC_PREFIX}/${roomCode}/h2c`;
+  }
+
+  private clearGuestTimers(): void {
+    if (this.retryHelloTimer) {
+      clearInterval(this.retryHelloTimer);
+      this.retryHelloTimer = null;
     }
-    for (const c of this.guestConns.values()) {
+    if (this.joinTimeoutTimer) {
+      clearTimeout(this.joinTimeoutTimer);
+      this.joinTimeoutTimer = null;
+    }
+  }
+
+  public destroy(): void {
+    this.clearGuestTimers();
+    if (this.client && this.room && !this.isHost) {
       try {
-        c.close();
+        const bye: WireEnvelope = { from: this.clientId, pkt: { kind: 'bye' } };
+        this.client.publish(this.toHostTopic(this.room.roomCode), JSON.stringify(bye));
       } catch {
         // ignore
       }
     }
-    this.guestConns.clear();
-    this.hostConn = null;
-    try {
-      this.peer?.destroy();
-    } catch {
-      // ignore
-    }
-    this.peer = null;
+    this.client?.close();
+    this.client = null;
+    this.guestClientMap.clear();
     this.room = null;
     this.latestGame = null;
     this.isHost = false;
+    this.joinedConfirmed = false;
   }
 
   public createRoom(
@@ -102,10 +147,27 @@ export class CoopNetSession {
     customSeed: string
   ): void {
     this.destroy();
-    const roomCode = generateRoomCode();
-    const peerId = `${PEER_PREFIX}${roomCode}`;
     this.isHost = true;
     this.localPlayerId = 'p1';
+    this.clientId = makeClientId();
+    this.tryCreateOnBroker(0, hostName, hostRole, mapId, difficulty, customSeed);
+  }
+
+  private tryCreateOnBroker(
+    brokerIdx: number,
+    hostName: string,
+    hostRole: RoleId,
+    mapId: string,
+    difficulty: CoopRoomState['difficulty'],
+    customSeed: string
+  ): void {
+    const broker = RELAY_BROKERS[brokerIdx];
+    if (!broker) {
+      this.cb.onStatus('error', '所有联机中继线路暂时不可达，请检查网络或先用本地同屏联机');
+      return;
+    }
+
+    const roomCode = generateRoomCode(broker.codePrefix);
     this.room = {
       roomCode,
       mapId,
@@ -115,7 +177,7 @@ export class CoopNetSession {
       members: [
         {
           playerId: 'p1',
-          peerId,
+          peerId: this.clientId,
           name: hostName.trim() || '房主',
           roleId: hostRole,
           ready: true,
@@ -125,114 +187,174 @@ export class CoopNetSession {
       ],
     };
 
-    this.cb.onStatus('connecting', `正在创建联机房间 ${roomCode}...`);
-    const peer = new Peer(peerId, {
-      config: { iceServers: ICE_SERVERS },
-    });
-    this.peer = peer;
+    this.cb.onStatus('connecting', `正在连接 ${broker.label} 创建房间 ${roomCode}...`);
 
-    peer.on('open', () => {
-      this.cb.onStatus('connected', `房间 ${roomCode} 已就绪！发给 1~2 位好友即可双人/三人联机`);
-      if (this.room) this.cb.onRoomSync(this.room, this.localPlayerId);
-    });
-
-    peer.on('connection', (conn) => {
-      conn.on('data', (raw) => {
-        const pkt = raw as CoopNetPacket;
-        this.handleHostIncoming(conn, pkt);
-      });
-      conn.on('close', () => {
-        this.handleGuestDisconnect(conn);
-      });
-      conn.on('error', () => {
-        this.handleGuestDisconnect(conn);
-      });
-    });
-
-    peer.on('error', (err) => {
-      this.cb.onStatus('error', `联机信令异常：${err.type || err.message}（可重试或先用本地同屏联机）`);
-    });
+    let opened = false;
+    const client = new MqttWsClient(
+      broker.url,
+      this.clientId,
+      {
+        onReady: () => {
+          opened = true;
+          client.subscribe(this.toHostTopic(roomCode));
+          this.cb.onStatus(
+            'connected',
+            `房间 ${roomCode} 已就绪（${broker.label} · 穿透防卡顿）！发链接给 1~2 位好友即可双人/三人联机`
+          );
+          if (this.room) this.cb.onRoomSync(this.room, this.localPlayerId);
+        },
+        onMessage: (_topic, payload) => {
+          this.handleHostPayload(payload);
+        },
+        onError: () => {
+          if (!opened && brokerIdx + 1 < RELAY_BROKERS.length) {
+            client.close();
+            this.tryCreateOnBroker(brokerIdx + 1, hostName, hostRole, mapId, difficulty, customSeed);
+          } else {
+            this.cb.onStatus('error', `${broker.label} 连接中断，请点击重新创建房间`);
+          }
+        },
+        onClose: () => {
+          if (opened && this.room) {
+            this.cb.onStatus('error', '联机通道已断开，请重新创建房间');
+          }
+        },
+      },
+      7000
+    );
+    this.client = client;
   }
 
   public joinRoom(roomCodeRaw: string, guestName: string, guestRole: RoleId): void {
     this.destroy();
     const roomCode = roomCodeRaw.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
     if (!roomCode) {
-      this.cb.onStatus('error', '请输入正确的房间号');
+      this.cb.onStatus('error', '请输入正确的 5 位房间号');
       return;
     }
 
     this.isHost = false;
-    this.cb.onStatus('connecting', `正在连接房间 ${roomCode}...`);
+    this.joinedConfirmed = false;
+    this.clientId = makeClientId();
 
-    const peer = new Peer({
-      config: { iceServers: ICE_SERVERS },
-    });
-    this.peer = peer;
+    const broker =
+      RELAY_BROKERS.find((b) => roomCode.startsWith(b.codePrefix)) ?? RELAY_BROKERS[0];
 
-    peer.on('open', () => {
-      const conn = peer.connect(`${PEER_PREFIX}${roomCode}`, { reliable: true });
-      this.hostConn = conn;
+    this.cb.onStatus('connecting', `正在通过 ${broker.label} 加入房间 ${roomCode}...`);
 
-      const connectTimeout = window.setTimeout(() => {
-        if (!this.room) {
-          this.cb.onStatus('error', `连接房间 ${roomCode} 超时，请确认房主在线且房间号无误`);
-        }
-      }, 12000);
+    const client = new MqttWsClient(
+      broker.url,
+      this.clientId,
+      {
+        onReady: () => {
+          client.subscribe(this.fromHostTopic(roomCode));
+          const sendHello = () => {
+            if (this.joinedConfirmed) return;
+            const env: WireEnvelope = {
+              from: this.clientId,
+              pkt: {
+                kind: 'hello',
+                name: guestName.trim() || '冒险者',
+                roleId: guestRole,
+              },
+            };
+            client.publish(this.toHostTopic(roomCode), JSON.stringify(env));
+          };
 
-      conn.on('open', () => {
-        window.clearTimeout(connectTimeout);
-        const hello: CoopNetPacket = {
-          kind: 'hello',
-          name: guestName.trim() || '冒险者',
-          roleId: guestRole,
-        };
-        conn.send(hello);
-      });
-
-      conn.on('data', (raw) => {
-        window.clearTimeout(connectTimeout);
-        this.handleGuestIncoming(raw as CoopNetPacket);
-      });
-
-      conn.on('close', () => {
-        this.cb.onStatus('error', '与房主的连接已断开');
-      });
-
-      conn.on('error', () => {
-        this.cb.onStatus('error', '联机通道中断，请重新输入房间号加入');
-      });
-    });
-
-    peer.on('error', (err) => {
-      this.cb.onStatus('error', `无法连接联机服务：${err.type || err.message}`);
-    });
+          // Small delay so broker registers SUBSCRIBE before Host replies, then retry every 1.6s
+          setTimeout(sendHello, 250);
+          this.retryHelloTimer = setInterval(sendHello, 1600);
+          this.joinTimeoutTimer = setTimeout(() => {
+            if (!this.joinedConfirmed) {
+              this.clearGuestTimers();
+              this.cb.onStatus(
+                'error',
+                `连接房间 ${roomCode} 超时：请确认房主页面仍在房间内（不要刷新或关掉房主网页）且房间号完全一致`
+              );
+            }
+          }, 12000);
+        },
+        onMessage: (_topic, payload) => {
+          this.handleGuestPayload(payload);
+        },
+        onError: (reason) => {
+          this.clearGuestTimers();
+          this.cb.onStatus('error', `无法连接 ${broker.label}：${reason}`);
+        },
+        onClose: () => {
+          this.clearGuestTimers();
+          if (this.joinedConfirmed) {
+            this.cb.onStatus('error', '与联机中继服务器的连接已断开，可重新输入房间号重连');
+          }
+        },
+      },
+      7500
+    );
+    this.client = client;
   }
 
-  private handleHostIncoming(conn: DataConnection, pkt: CoopNetPacket): void {
+  private publishFromHost(pkt: CoopNetPacket, targetClientId?: string): void {
+    if (!this.client || !this.room) return;
+    const env: WireEnvelope = { from: this.clientId, to: targetClientId, pkt };
+    this.client.publish(this.fromHostTopic(this.room.roomCode), JSON.stringify(env));
+  }
+
+  private handleHostPayload(raw: string): void {
     if (!this.room) return;
+    let env: WireEnvelope;
+    try {
+      env = JSON.parse(raw) as WireEnvelope;
+    } catch {
+      return;
+    }
+    if (!env || env.from === this.clientId) return;
+
+    if (env.pkt.kind === 'bye') {
+      const pid = this.guestClientMap.get(env.from);
+      if (!pid) return;
+      this.guestClientMap.delete(env.from);
+      if (this.room.inGame) {
+        const m = this.room.members.find((x) => x.playerId === pid);
+        if (m) m.connected = false;
+      } else {
+        this.room.members = this.room.members.filter((x) => x.playerId !== pid);
+      }
+      this.broadcastRoom();
+      return;
+    }
+
+    const pkt = env.pkt;
 
     if (pkt.kind === 'hello') {
-      // Check if an existing disconnected slot can be reclaimed (reconnect) or allocate p2/p3
+      // Idempotent handling if guest retried hello!
+      const existingPid = this.guestClientMap.get(env.from);
+      if (existingPid) {
+        this.publishFromHost(
+          { kind: 'welcome', assignedPlayerId: existingPid, room: this.room, game: this.latestGame },
+          env.from
+        );
+        return;
+      }
+
       let assigned: CoopLobbyMember | undefined;
       const disconnectedSlot = this.room.members.find((m) => !m.isHost && !m.connected);
       if (disconnectedSlot) {
         disconnectedSlot.connected = true;
-        disconnectedSlot.peerId = conn.peer;
+        disconnectedSlot.peerId = env.from;
         if (pkt.name) disconnectedSlot.name = pkt.name;
         assigned = disconnectedSlot;
       } else if (this.room.inGame) {
-        conn.send({ kind: 'reject', reason: '该房间已开始游戏且无空位' } satisfies CoopNetPacket);
+        this.publishFromHost({ kind: 'reject', reason: '该房间已开始游戏且无空位' }, env.from);
         return;
       } else if (this.room.members.length >= 3) {
-        conn.send({ kind: 'reject', reason: '房间已满（最多支持 3 人联机）' } satisfies CoopNetPacket);
+        this.publishFromHost({ kind: 'reject', reason: '房间已满（最多支持 3 人联机）' }, env.from);
         return;
       } else {
         const usedIds = new Set(this.room.members.map((m) => m.playerId));
         const nextId = !usedIds.has('p2') ? 'p2' : 'p3';
         assigned = {
           playerId: nextId,
-          peerId: conn.peer,
+          peerId: env.from,
           name: pkt.name || (nextId === 'p2' ? '队友2' : '队友3'),
           roleId: pkt.roleId,
           ready: true,
@@ -242,20 +364,22 @@ export class CoopNetSession {
         this.room.members.push(assigned);
       }
 
-      this.guestConns.set(assigned.playerId, conn);
-      conn.send({
-        kind: 'welcome',
-        assignedPlayerId: assigned.playerId,
-        room: this.room,
-        game: this.latestGame,
-      } satisfies CoopNetPacket);
+      this.guestClientMap.set(env.from, assigned.playerId);
+      this.publishFromHost(
+        {
+          kind: 'welcome',
+          assignedPlayerId: assigned.playerId,
+          room: this.room,
+          game: this.latestGame,
+        },
+        env.from
+      );
       this.broadcastRoom();
       return;
     }
 
-    const senderEntry = [...this.guestConns.entries()].find(([, c]) => c === conn);
-    if (!senderEntry) return;
-    const [playerId] = senderEntry;
+    const playerId = this.guestClientMap.get(env.from);
+    if (!playerId) return;
 
     if (pkt.kind === 'lobby_update') {
       const m = this.room.members.find((x) => x.playerId === playerId);
@@ -273,48 +397,54 @@ export class CoopNetSession {
     }
   }
 
-  private handleGuestDisconnect(conn: DataConnection): void {
-    if (!this.room) return;
-    const found = [...this.guestConns.entries()].find(([, c]) => c === conn);
-    if (!found) return;
-    const [playerId] = found;
-    this.guestConns.delete(playerId);
-
-    if (this.room.inGame) {
-      const m = this.room.members.find((x) => x.playerId === playerId);
-      if (m) m.connected = false;
-    } else {
-      this.room.members = this.room.members.filter((x) => x.playerId !== playerId);
+  private handleGuestPayload(raw: string): void {
+    let env: WireEnvelope;
+    try {
+      env = JSON.parse(raw) as WireEnvelope;
+    } catch {
+      return;
     }
-    this.broadcastRoom();
-  }
+    if (!env || env.from === this.clientId) return;
+    if ('to' in env && env.to && env.to !== this.clientId) return;
+    if (env.pkt.kind === 'bye') return;
 
-  private handleGuestIncoming(pkt: CoopNetPacket): void {
+    const pkt = env.pkt;
+
     if (pkt.kind === 'reject') {
+      this.clearGuestTimers();
       this.cb.onStatus('error', pkt.reason);
       return;
     }
+
     if (pkt.kind === 'welcome') {
+      this.joinedConfirmed = true;
+      this.clearGuestTimers();
       this.localPlayerId = pkt.assignedPlayerId;
       this.room = pkt.room;
       this.latestGame = pkt.game;
-      this.cb.onStatus('connected', `已加入房间 ${pkt.room.roomCode}（你是 ${pkt.assignedPlayerId.toUpperCase()}）`);
+      this.cb.onStatus(
+        'connected',
+        `已成功加入房间 ${pkt.room.roomCode}（你是 ${pkt.assignedPlayerId.toUpperCase()}）`
+      );
       this.cb.onRoomSync(pkt.room, this.localPlayerId);
-      if (pkt.game) {
-        this.cb.onGameSync(pkt.game);
-      }
+      if (pkt.game) this.cb.onGameSync(pkt.game);
       return;
     }
+
+    if (!this.joinedConfirmed) return;
+
     if (pkt.kind === 'room_sync') {
       this.room = pkt.room;
       this.cb.onRoomSync(pkt.room, this.localPlayerId);
       return;
     }
+
     if (pkt.kind === 'game_sync') {
       this.latestGame = pkt.game;
       this.cb.onGameSync(pkt.game, pkt.sound, pkt.toast);
       return;
     }
+
     if (pkt.kind === 'return_lobby') {
       this.latestGame = null;
       this.cb.onReturnLobby();
@@ -331,8 +461,9 @@ export class CoopNetSession {
         if (patch.ready !== undefined) m.ready = patch.ready;
         this.broadcastRoom();
       }
-    } else if (this.hostConn && this.hostConn.open) {
-      this.hostConn.send({ kind: 'lobby_update', ...patch } satisfies CoopNetPacket);
+    } else if (this.client) {
+      const env: WireEnvelope = { from: this.clientId, pkt: { kind: 'lobby_update', ...patch } };
+      this.client.publish(this.toHostTopic(this.room.roomCode), JSON.stringify(env));
     }
   }
 
@@ -352,20 +483,14 @@ export class CoopNetSession {
 
   public broadcastRoom(): void {
     if (!this.isHost || !this.room) return;
-    const pkt: CoopNetPacket = { kind: 'room_sync', room: this.room };
-    for (const c of this.guestConns.values()) {
-      if (c.open) c.send(pkt);
-    }
+    this.publishFromHost({ kind: 'room_sync', room: this.room });
     this.cb.onRoomSync(this.room, this.localPlayerId);
   }
 
   public broadcastGame(game: CoopGameState, sound?: string, toast?: string): void {
     if (!this.isHost) return;
     this.latestGame = game;
-    const pkt: CoopNetPacket = { kind: 'game_sync', game, sound, toast };
-    for (const c of this.guestConns.values()) {
-      if (c.open) c.send(pkt);
-    }
+    this.publishFromHost({ kind: 'game_sync', game, sound, toast });
     this.cb.onGameSync(game, sound, toast);
   }
 
@@ -376,18 +501,16 @@ export class CoopNetSession {
       this.room.inGame = false;
       this.broadcastRoom();
     }
-    const pkt: CoopNetPacket = { kind: 'return_lobby' };
-    for (const c of this.guestConns.values()) {
-      if (c.open) c.send(pkt);
-    }
+    this.publishFromHost({ kind: 'return_lobby' });
     this.cb.onReturnLobby();
   }
 
   public sendAction(action: CoopAction): void {
     if (this.isHost) {
       this.cb.onHostAction(this.localPlayerId, action);
-    } else if (this.hostConn && this.hostConn.open) {
-      this.hostConn.send({ kind: 'action', action } satisfies CoopNetPacket);
+    } else if (this.client && this.room) {
+      const env: WireEnvelope = { from: this.clientId, pkt: { kind: 'action', action } };
+      this.client.publish(this.toHostTopic(this.room.roomCode), JSON.stringify(env));
     }
   }
 }
