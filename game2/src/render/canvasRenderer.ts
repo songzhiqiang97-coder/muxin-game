@@ -72,7 +72,7 @@ export function renderGame2Canvas(
   ctx.lineWidth = 3;
   ctx.strokeRect(sh.x + 3, sh.y + 3, sh.w - 6, sh.h - 6);
 
-  // Detailed Camp Bed inside Safe House
+  // Detailed Camp Bed inside Safe House (top-left)
   const bx = sh.bedX - sh.bedW / 2;
   const by = sh.bedY - sh.bedH / 2;
   ctx.fillStyle = '#5c2d16';
@@ -89,6 +89,96 @@ export function renderGame2Canvas(
   ctx.fill();
   ctx.fillStyle = '#c2410c';
   ctx.fillRect(bx + 26, by + 3, 8, sh.bedH - 6);
+
+  // Detailed Wooden Storage Chest inside Safe House (top-right, 10x5 = 50 slots)
+  const chx = sh.chestX - sh.chestW / 2;
+  const chy = sh.chestY - sh.chestH / 2;
+  ctx.fillStyle = 'rgba(0,0,0,0.34)';
+  ctx.beginPath();
+  ctx.roundRect(chx + 3, chy + 4, sh.chestW, sh.chestH, 5);
+  ctx.fill();
+  ctx.fillStyle = '#854d27';
+  ctx.strokeStyle = '#3b1d0b';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.roundRect(chx, chy, sh.chestW, sh.chestH, 5);
+  ctx.fill();
+  ctx.stroke();
+  // Iron straps & lid seam
+  ctx.fillStyle = '#475569';
+  ctx.fillRect(chx + 6, chy + 1, 5, sh.chestH - 2);
+  ctx.fillRect(chx + sh.chestW - 11, chy + 1, 5, sh.chestH - 2);
+  ctx.strokeStyle = '#451a03';
+  ctx.lineWidth = 1.6;
+  ctx.beginPath();
+  ctx.moveTo(chx + 1, chy + sh.chestH * 0.48);
+  ctx.lineTo(chx + sh.chestW - 1, chy + sh.chestH * 0.48);
+  ctx.stroke();
+  // Brass latch
+  ctx.fillStyle = '#facc15';
+  ctx.strokeStyle = '#78350f';
+  ctx.lineWidth = 1.2;
+  ctx.fillRect(sh.chestX - 4, chy + sh.chestH * 0.48 - 4, 8, 9);
+  ctx.strokeRect(sh.chestX - 4, chy + sh.chestH * 0.48 - 4, 8, 9);
+
+  // 2b. Multi-Room Enterable Ruined Village Houses (floors, room labels & open entrances)
+  for (const hs of state.houses) {
+    if (hs.x + hs.w < camX - 60 || hs.x > camX + width + 60 || hs.y + hs.h < camY - 60 || hs.y > camY + height + 60) {
+      continue;
+    }
+    for (const room of hs.rooms) {
+      const fill =
+        room.kind === 'bedroom'
+          ? '#46382d'
+          : room.kind === 'kitchen'
+          ? '#373f40'
+          : room.kind === 'bathroom'
+          ? '#2d3a40'
+          : '#3d3731';
+      ctx.fillStyle = fill;
+      ctx.fillRect(room.x, room.y, room.w, room.h);
+
+      // Subtle floor pattern per room type
+      ctx.strokeStyle = 'rgba(255,255,255,0.045)';
+      ctx.lineWidth = 1;
+      if (room.kind === 'bedroom') {
+        for (let py = room.y + 16; py < room.y + room.h; py += 16) {
+          ctx.beginPath();
+          ctx.moveTo(room.x, py);
+          ctx.lineTo(room.x + room.w, py);
+          ctx.stroke();
+        }
+      } else if (room.kind === 'kitchen' || room.kind === 'bathroom') {
+        for (let px = room.x + 24; px < room.x + room.w; px += 24) {
+          ctx.beginPath();
+          ctx.moveTo(px, room.y);
+          ctx.lineTo(px, room.y + room.h);
+          ctx.stroke();
+        }
+        for (let py = room.y + 24; py < room.y + room.h; py += 24) {
+          ctx.beginPath();
+          ctx.moveTo(room.x, py);
+          ctx.lineTo(room.x + room.w, py);
+          ctx.stroke();
+        }
+      }
+
+      // Quiet room label
+      ctx.fillStyle = 'rgba(226, 232, 240, 0.24)';
+      ctx.font = 'bold 11px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(room.label, room.x + room.w / 2, room.y + room.h / 2);
+    }
+
+    // Highlight the 2 open exterior entrances (no doors)
+    for (const ent of hs.entrances) {
+      ctx.fillStyle = 'rgba(250, 204, 21, 0.14)';
+      ctx.fillRect(ent.x, ent.y, ent.w, ent.h);
+    }
+  }
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'alphabetic';
 
   // Safe House Front Door threshold
   ctx.fillStyle = shIntact ? 'rgba(74, 222, 128, 0.22)' : 'rgba(239, 68, 68, 0.28)';
@@ -145,6 +235,12 @@ export function renderGame2Canvas(
       ctx.beginPath();
       ctx.arc(cxT - 3, cyT - 3, 11, 0, Math.PI * 2);
       ctx.fill();
+      if (o.hp !== undefined && o.maxHp && o.hp < o.maxHp) {
+        ctx.fillStyle = 'rgba(0,0,0,0.75)';
+        ctx.fillRect(cxT - 15, o.y + o.h + 4, 30, 4);
+        ctx.fillStyle = '#4ade80';
+        ctx.fillRect(cxT - 14, o.y + o.h + 5, 28 * Math.max(0, o.hp / o.maxHp), 2);
+      }
     } else {
       ctx.fillStyle = '#57534e';
       ctx.beginPath();
@@ -153,6 +249,13 @@ export function renderGame2Canvas(
       ctx.strokeStyle = '#78716c';
       ctx.lineWidth = 1.5;
       ctx.stroke();
+      if (o.hp !== undefined && o.maxHp && o.hp < o.maxHp) {
+        const cxR = o.x + o.w / 2;
+        ctx.fillStyle = 'rgba(0,0,0,0.75)';
+        ctx.fillRect(cxR - 15, o.y + o.h + 4, 30, 4);
+        ctx.fillStyle = '#facc15';
+        ctx.fillRect(cxR - 14, o.y + o.h + 5, 28 * Math.max(0, o.hp / o.maxHp), 2);
+      }
     }
   }
 
@@ -192,9 +295,9 @@ export function renderGame2Canvas(
 
   if (p.slashAnimSec > 0) {
     const mainItem = getActiveMainHandItem(p);
-    const hasKnife = mainItem !== null && mainItem.itemId === 'white_knife' && (mainItem.durability ?? 0) > 0;
+    const hasWeapon = mainItem !== null && mainItem.category === 'weapon' && (mainItem.durability ?? 0) > 0;
     const alpha = Math.min(1, p.slashAnimSec / 0.2);
-    const rangePx = (hasKnife ? cfg.weapon.knifeRangeTiles : 1.15) * T;
+    const rangePx = (hasWeapon ? cfg.weapon.knifeRangeTiles : 1.15) * T;
     ctx.save();
     ctx.strokeStyle = `rgba(254, 240, 138, ${alpha * 0.9})`;
     ctx.fillStyle = `rgba(254, 240, 138, ${alpha * 0.22})`;

@@ -67,6 +67,13 @@ namespace Game2Tuner
         public int knifeMaxDurability = 20;
         public double knifeRangeTiles = 1.55;
         public double knifeCooldownSec = 0.42;
+        public double axeAtk = 1;
+        public int axeMaxDurability = 20;
+        public double pickaxeAtk = 1;
+        public int pickaxeMaxDurability = 20;
+        public double hammerAtk = 1;
+        public int hammerMaxDurability = 40;
+        public int hammerRepairDurCost = 2;
         public double dropChancePct = 2;
         public double dropMinDurPct = 20;
         public double dropMaxDurPct = 50;
@@ -80,6 +87,13 @@ namespace Game2Tuner
         public int maxStack = 20;
         public int repairDoorWoodCost = 10;
         public int repairDoorStoneCost = 10;
+        public int treeChopHits = 3;
+        public int treeWoodYield = 10;
+        public int rockMineHits = 5;
+        public int rockStoneYield = 10;
+        public double kitchenLootPct = 10;
+        public double bedroomGearPct = 10;
+        public double bedroomHammerPct = 1;
     }
 
     public class FoodCfg
@@ -276,9 +290,16 @@ namespace Game2Tuner
             {
                 Tuple.Create("w.knifeAtk", "小刀增加攻击力", 0m, 200m, 1m, 0),
                 Tuple.Create("w.knifeMaxDurability", "小刀满耐久", 1m, 500m, 1m, 0),
-                Tuple.Create("w.knifeRangeTiles", "小刀攻击距离(格)", 0.8m, 6m, 0.1m, 2),
-                Tuple.Create("w.knifeCooldownSec", "小刀攻击冷却(秒)", 0.1m, 5m, 0.05m, 2),
-                Tuple.Create("w.dropChancePct", "丧尸掉落武器概率(%)", 0m, 100m, 1m, 1),
+                Tuple.Create("w.knifeRangeTiles", "近战攻击距离(格)", 0.8m, 6m, 0.1m, 2),
+                Tuple.Create("w.knifeCooldownSec", "攻击冷却(秒)", 0.1m, 5m, 0.05m, 2),
+                Tuple.Create("w.axeAtk", "木斧攻击力", 0m, 200m, 1m, 0),
+                Tuple.Create("w.axeMaxDurability", "木斧满耐久", 1m, 500m, 1m, 0),
+                Tuple.Create("w.pickaxeAtk", "木镐攻击力", 0m, 200m, 1m, 0),
+                Tuple.Create("w.pickaxeMaxDurability", "木镐满耐久", 1m, 500m, 1m, 0),
+                Tuple.Create("w.hammerAtk", "锤子攻击力", 0m, 200m, 1m, 0),
+                Tuple.Create("w.hammerMaxDurability", "锤子满耐久", 1m, 500m, 1m, 0),
+                Tuple.Create("w.hammerRepairDurCost", "修门消耗锤子耐久", 1m, 20m, 1m, 0),
+                Tuple.Create("w.dropChancePct", "丧尸掉落小刀概率(%)", 0m, 100m, 1m, 1),
                 Tuple.Create("w.dropMinDurPct", "掉落最低耐久(%)", 1m, 100m, 5m, 0),
                 Tuple.Create("w.dropMaxDurPct", "掉落最高耐久(%)", 1m, 100m, 5m, 0),
                 Tuple.Create("w.synthBonusMult", "同款合成耐久倍率", 1m, 3m, 0.05m, 2),
@@ -286,11 +307,18 @@ namespace Game2Tuner
 
             tabs.TabPages.Add(MakeGridTab("5. 材料", new[]
             {
-                Tuple.Create("m.woodDropPct", "木材掉落概率(%)", 0m, 100m, 1m, 1),
-                Tuple.Create("m.stoneDropPct", "石头掉落概率(%)", 0m, 100m, 1m, 1),
+                Tuple.Create("m.woodDropPct", "丧尸掉落木材(%)", 0m, 100m, 1m, 1),
+                Tuple.Create("m.stoneDropPct", "丧尸掉落石头(%)", 0m, 100m, 1m, 1),
                 Tuple.Create("m.maxStack", "单格最大堆叠数", 1m, 999m, 5m, 0),
                 Tuple.Create("m.repairDoorWoodCost", "修门消耗木材数", 0m, 200m, 1m, 0),
                 Tuple.Create("m.repairDoorStoneCost", "修门消耗石头数", 0m, 200m, 1m, 0),
+                Tuple.Create("m.treeChopHits", "砍倒一棵树所需次数", 1m, 20m, 1m, 0),
+                Tuple.Create("m.treeWoodYield", "每棵树掉落木材数", 1m, 100m, 1m, 0),
+                Tuple.Create("m.rockMineHits", "挖碎石头所需次数", 1m, 20m, 1m, 0),
+                Tuple.Create("m.rockStoneYield", "每个石头掉落石头数", 1m, 100m, 1m, 0),
+                Tuple.Create("m.kitchenLootPct", "民房厨房每日刷新(%)", 0m, 100m, 1m, 1),
+                Tuple.Create("m.bedroomGearPct", "民房卧室装备/工具(%)", 0m, 100m, 1m, 1),
+                Tuple.Create("m.bedroomHammerPct", "民房卧室锤子刷新(%)", 0m, 100m, 0.5m, 1),
             }));
 
             tabs.TabPages.Add(MakeGridTab("6. 食物", new[]
@@ -344,7 +372,7 @@ namespace Game2Tuner
                 Tuple.Create("🍚 发食物与水", "give_food_water"),
                 Tuple.Create("🔪 发两把4耐小刀", "give_knife_pair"),
                 Tuple.Create("🦺 发两件4耐白装", "give_armor_pair"),
-                Tuple.Create("🧪 发绷带与血清", "give_medicine"),
+                Tuple.Create("🪓 发木斧/木镐/锤子", "give_tools"),
                 Tuple.Create("🌙 切换白天/夜晚", "toggle_day_night"),
                 Tuple.Create("🧟 刷新4只丧尸", "spawn_zombies"),
                 Tuple.Create("🧹 清空周边丧尸", "clear_zombies"),
@@ -480,6 +508,13 @@ namespace Game2Tuner
             SetVal("w.knifeMaxDurability", _cfg.weapon.knifeMaxDurability);
             SetVal("w.knifeRangeTiles", _cfg.weapon.knifeRangeTiles);
             SetVal("w.knifeCooldownSec", _cfg.weapon.knifeCooldownSec);
+            SetVal("w.axeAtk", _cfg.weapon.axeAtk);
+            SetVal("w.axeMaxDurability", _cfg.weapon.axeMaxDurability);
+            SetVal("w.pickaxeAtk", _cfg.weapon.pickaxeAtk);
+            SetVal("w.pickaxeMaxDurability", _cfg.weapon.pickaxeMaxDurability);
+            SetVal("w.hammerAtk", _cfg.weapon.hammerAtk);
+            SetVal("w.hammerMaxDurability", _cfg.weapon.hammerMaxDurability);
+            SetVal("w.hammerRepairDurCost", _cfg.weapon.hammerRepairDurCost);
             SetVal("w.dropChancePct", _cfg.weapon.dropChancePct);
             SetVal("w.dropMinDurPct", _cfg.weapon.dropMinDurPct);
             SetVal("w.dropMaxDurPct", _cfg.weapon.dropMaxDurPct);
@@ -490,6 +525,13 @@ namespace Game2Tuner
             SetVal("m.maxStack", _cfg.material.maxStack);
             SetVal("m.repairDoorWoodCost", _cfg.material.repairDoorWoodCost);
             SetVal("m.repairDoorStoneCost", _cfg.material.repairDoorStoneCost);
+            SetVal("m.treeChopHits", _cfg.material.treeChopHits);
+            SetVal("m.treeWoodYield", _cfg.material.treeWoodYield);
+            SetVal("m.rockMineHits", _cfg.material.rockMineHits);
+            SetVal("m.rockStoneYield", _cfg.material.rockStoneYield);
+            SetVal("m.kitchenLootPct", _cfg.material.kitchenLootPct);
+            SetVal("m.bedroomGearPct", _cfg.material.bedroomGearPct);
+            SetVal("m.bedroomHammerPct", _cfg.material.bedroomHammerPct);
 
             SetVal("f.riceDropPct", _cfg.food.riceDropPct);
             SetVal("f.flourDropPct", _cfg.food.flourDropPct);
@@ -571,6 +613,13 @@ namespace Game2Tuner
             _cfg.weapon.knifeMaxDurability = (int)GetVal("w.knifeMaxDurability");
             _cfg.weapon.knifeRangeTiles = GetVal("w.knifeRangeTiles");
             _cfg.weapon.knifeCooldownSec = GetVal("w.knifeCooldownSec");
+            _cfg.weapon.axeAtk = GetVal("w.axeAtk");
+            _cfg.weapon.axeMaxDurability = (int)GetVal("w.axeMaxDurability");
+            _cfg.weapon.pickaxeAtk = GetVal("w.pickaxeAtk");
+            _cfg.weapon.pickaxeMaxDurability = (int)GetVal("w.pickaxeMaxDurability");
+            _cfg.weapon.hammerAtk = GetVal("w.hammerAtk");
+            _cfg.weapon.hammerMaxDurability = (int)GetVal("w.hammerMaxDurability");
+            _cfg.weapon.hammerRepairDurCost = (int)GetVal("w.hammerRepairDurCost");
             _cfg.weapon.dropChancePct = GetVal("w.dropChancePct");
             _cfg.weapon.dropMinDurPct = GetVal("w.dropMinDurPct");
             _cfg.weapon.dropMaxDurPct = GetVal("w.dropMaxDurPct");
@@ -581,6 +630,13 @@ namespace Game2Tuner
             _cfg.material.maxStack = (int)GetVal("m.maxStack");
             _cfg.material.repairDoorWoodCost = (int)GetVal("m.repairDoorWoodCost");
             _cfg.material.repairDoorStoneCost = (int)GetVal("m.repairDoorStoneCost");
+            _cfg.material.treeChopHits = (int)GetVal("m.treeChopHits");
+            _cfg.material.treeWoodYield = (int)GetVal("m.treeWoodYield");
+            _cfg.material.rockMineHits = (int)GetVal("m.rockMineHits");
+            _cfg.material.rockStoneYield = (int)GetVal("m.rockStoneYield");
+            _cfg.material.kitchenLootPct = GetVal("m.kitchenLootPct");
+            _cfg.material.bedroomGearPct = GetVal("m.bedroomGearPct");
+            _cfg.material.bedroomHammerPct = GetVal("m.bedroomHammerPct");
 
             _cfg.food.riceDropPct = GetVal("f.riceDropPct");
             _cfg.food.flourDropPct = GetVal("f.flourDropPct");

@@ -1,8 +1,10 @@
 import type { SoundEvent } from '../audio/soundEngine';
 import { getGame2Config } from './config';
+import { buildVillageHouse, refreshDailyHouseLoot } from './houses';
 import {
   addItemToInventory,
   BACKPACK_SIZE,
+  CHEST_SIZE,
   consumeItemFromInventory,
   countItemInInventory,
   CRAFT_GRID_SIZE,
@@ -10,19 +12,22 @@ import {
   evaluateCraftGrid,
   getActiveMainHandItem,
   getMaxStackForItem,
+  getWeaponAtkBonus,
   HOTBAR_SIZE,
   ITEM_META,
 } from './items';
 import type {
   Game2LiveCheat,
   Game2State,
+  HouseLayoutType,
   ItemStack,
   SafeHouseState,
+  VillageHouse,
   WorldObstacle,
   ZombieEntity,
 } from './types';
 
-export const GAME2_STATE_VERSION = 3;
+export const GAME2_STATE_VERSION = 4;
 export const TILE_SIZE = 48;
 
 export function emitSound(state: Game2State, ev: SoundEvent): void {
@@ -36,8 +41,8 @@ export function drainPendingSounds(state: Game2State): SoundEvent[] {
   state.pendingSounds.length = 0;
   return out;
 }
-export const MAP_TILES_W = 52;
-export const MAP_TILES_H = 52;
+export const MAP_TILES_W = 64;
+export const MAP_TILES_H = 64;
 const PLAYER_RADIUS = 14;
 const ZOMBIE_RADIUS = 14;
 
@@ -52,6 +57,7 @@ export type SlotAddress =
   | { loc: 'hotbar'; index: number }
   | { loc: 'backpack'; index: number }
   | { loc: 'craft'; index: number }
+  | { loc: 'chest'; index: number }
   | { loc: 'offHand' }
   | { loc: 'chestArmor' };
 
@@ -130,13 +136,8 @@ export function addWorldFloat(
 }
 
 export function getPlayerEffectiveAtk(state: Game2State): number {
-  const cfg = getGame2Config();
   const mainItem = getActiveMainHandItem(state.player);
-  const bonus =
-    mainItem && mainItem.itemId === 'white_knife' && (mainItem.durability ?? 0) > 0
-      ? cfg.weapon.knifeAtk
-      : 0;
-  return state.player.baseAtk + bonus;
+  return state.player.baseAtk + getWeaponAtkBonus(mainItem);
 }
 
 export function getPlayerEffectiveDef(state: Game2State): number {
@@ -151,7 +152,14 @@ export function isPlayerNearBed(state: Game2State): boolean {
   const sh = state.safeHouse;
   const p = state.player;
   if (!p.inSafeZone) return false;
-  return Math.hypot(p.x - sh.bedX, p.y - sh.bedY) <= 95;
+  return Math.hypot(p.x - sh.bedX, p.y - sh.bedY) <= 92;
+}
+
+export function isPlayerNearChest(state: Game2State): boolean {
+  const sh = state.safeHouse;
+  const p = state.player;
+  if (!p.inSafeZone) return false;
+  return Math.hypot(p.x - sh.chestX, p.y - sh.chestY) <= 84;
 }
 
 export function isPlayerNearDoor(state: Game2State): boolean {
@@ -164,7 +172,11 @@ function pointInSafeHouse(sh: SafeHouseState, x: number, y: number, pad = 0): bo
   return x >= sh.x + pad && x <= sh.x + sh.w - pad && y >= sh.y + pad && y <= sh.y + sh.h - pad;
 }
 
-function buildVillageWorld(seed: string): { safeHouse: SafeHouseState; obstacles: WorldObstacle[] } {
+function buildVillageWorld(seed: string): {
+  safeHouse: SafeHouseState;
+  houses: VillageHouse[];
+  obstacles: WorldObstacle[];
+} {
   const rng = seededRandom(seed);
   const T = TILE_SIZE;
   const cx = Math.floor(MAP_TILES_W / 2);
@@ -182,6 +194,10 @@ function buildVillageWorld(seed: string): { safeHouse: SafeHouseState; obstacles
   const bedH = 44;
   const bedX = shX + 24 + bedW / 2;
   const bedY = shY + 22 + bedH / 2;
+  const chestW = 48;
+  const chestH = 34;
+  const chestX = shX + shW - 24 - chestW / 2;
+  const chestY = shY + 24 + chestH / 2;
 
   const cfg = getGame2Config();
   const safeHouse: SafeHouseState = {
@@ -193,6 +209,11 @@ function buildVillageWorld(seed: string): { safeHouse: SafeHouseState; obstacles
     bedY,
     bedW,
     bedH,
+    chestX,
+    chestY,
+    chestW,
+    chestH,
+    chest: Array.from({ length: CHEST_SIZE }, () => null),
     doorX,
     doorY,
     doorW,
@@ -209,20 +230,28 @@ function buildVillageWorld(seed: string): { safeHouse: SafeHouseState; obstacles
     { id: 'sh_sr', kind: 'wall', x: shX + (shW + doorW) / 2, y: shY + shH, w: (shW - doorW) / 2, h: wallT },
   ];
 
-  const hutSpots: Array<[number, number, number, number]> = [
-    [cx - 12, cy - 10, 4, 3],
-    [cx + 8, cy - 11, 4, 3],
-    [cx - 13, cy + 7, 4, 3],
-    [cx + 9, cy + 7, 4, 3],
-    [cx - 2, cy - 16, 4, 3],
-    [cx - 2, cy + 13, 4, 3],
+  // 6 multi-room enterable ruined houses (2 of each architectural floorplan, all with 2 open entrances!)
+  const houseSpecs: Array<{ layout: HouseLayoutType; tx: number; ty: number }> = [
+    { layout: '2b1l1k1b', tx: cx - 15, ty: cy - 12 }, // NW inner
+    { layout: '3b1l1k2b', tx: cx + 7, ty: cy - 13 },  // NE inner
+    { layout: '4b2l1k2b', tx: cx - 17, ty: cy + 6 },  // SW inner
+    { layout: '2b1l1k1b', tx: cx + 9, ty: cy + 7 },   // SE inner
+    { layout: '4b2l1k2b', tx: cx - 16, ty: cy - 25 }, // Far NW
+    { layout: '3b1l1k2b', tx: cx + 7, ty: cy + 18 },  // Far SE
   ];
-  hutSpots.forEach(([tx, ty, tw, th], idx) => {
-    obstacles.push({ id: `hut_${idx}`, kind: 'hut', x: tx * T, y: ty * T, w: tw * T, h: th * T });
+
+  const houses: VillageHouse[] = [];
+  houseSpecs.forEach((spec, idx) => {
+    const built = buildVillageHouse(`house_${idx}`, spec.layout, spec.tx, spec.ty, T);
+    houses.push(built.house);
+    obstacles.push(...built.wallObstacles);
   });
 
+  const treeHits = Math.max(1, Math.round(cfg.material.treeChopHits ?? 3));
+  const rockHits = Math.max(1, Math.round(cfg.material.rockMineHits ?? 5));
+
   let obsIdx = 0;
-  for (let i = 0; i < 85; i++) {
+  for (let i = 0; i < 140; i++) {
     const tx = 2 + Math.floor(rng() * (MAP_TILES_W - 4));
     const ty = 2 + Math.floor(rng() * (MAP_TILES_H - 4));
     if (Math.abs(tx - cx) <= 5 && Math.abs(ty - cy) <= 6) continue;
@@ -230,23 +259,39 @@ function buildVillageWorld(seed: string): { safeHouse: SafeHouseState; obstacles
 
     const px = tx * T + 6;
     const py = ty * T + 6;
-    const isTree = rng() < 0.65;
+    const isTree = rng() < 0.62;
     const w = isTree ? 34 : 30;
     const h = isTree ? 34 : 26;
+
+    // Never place trees or rocks inside or immediately blocking any ruined house entrance
+    const inHouse = houses.some(
+      (hs) => px < hs.x + hs.w + 36 && px + w + 36 > hs.x && py < hs.y + hs.h + 36 && py + h + 36 > hs.y
+    );
+    if (inHouse) continue;
+
     const overlaps = obstacles.some(
       (o) => px < o.x + o.w + 18 && px + w + 18 > o.x && py < o.y + o.h + 18 && py + h + 18 > o.y
     );
     if (overlaps) continue;
-    obstacles.push({ id: `env_${obsIdx++}`, kind: isTree ? 'tree' : 'rock', x: px, y: py, w, h });
+    obstacles.push({
+      id: `env_${obsIdx++}`,
+      kind: isTree ? 'tree' : 'rock',
+      x: px,
+      y: py,
+      w,
+      h,
+      hp: isTree ? treeHits : rockHits,
+      maxHp: isTree ? treeHits : rockHits,
+    });
   }
 
-  return { safeHouse, obstacles };
+  return { safeHouse, houses, obstacles };
 }
 
 export function createNewGame2State(customSeed?: string): Game2State {
   const cfg = getGame2Config();
   const seed = (customSeed ?? '').trim() || `VLG-${Math.random().toString(36).slice(2, 7).toUpperCase()}`;
-  const { safeHouse, obstacles } = buildVillageWorld(seed);
+  const { safeHouse, houses, obstacles } = buildVillageWorld(seed);
 
   const starterArmor = createItemStack('starter_armor', 'white_armor', 1);
   const starterKnife = createItemStack('starter_knife', 'white_knife', 1);
@@ -306,6 +351,8 @@ export function createNewGame2State(customSeed?: string): Game2State {
       craftGrid,
     },
     safeHouse,
+    houses,
+    lastHouseLootDay: 1,
     obstacles,
     zombies: [],
     drops: [],
@@ -324,7 +371,10 @@ export function createNewGame2State(customSeed?: string): Game2State {
     spawnOneZombieOutsideView(state);
   }
 
-  addSurvivalLog(state, `苏醒在末日新手村安全屋：WASD 移动 · 左键攻击 · 1~9 切栏 · R 切副手 · F 互动 · E 开背包`, 'system');
+  // Initial Day 1 daily loot refresh across all multi-room ruined houses
+  refreshDailyHouseLoot(state);
+
+  addSurvivalLog(state, `苏醒在末日新手村安全屋：WASD 移动 · 左键攻击/采集 · 1~9 切栏 · R 切副手 · F 互动 · E 开背包`, 'system');
   return state;
 }
 
@@ -556,9 +606,11 @@ export function hasClearLineOfSight(
   x1: number,
   y1: number,
   x2: number,
-  y2: number
+  y2: number,
+  ignoreObstacleId?: string
 ): boolean {
   for (const o of state.obstacles) {
+    if (ignoreObstacleId && o.id === ignoreObstacleId) continue;
     if (segmentIntersectsRect(x1, y1, x2, y2, o.x, o.y, o.w, o.h)) {
       return false;
     }
@@ -586,10 +638,10 @@ export function triggerPlayerAttack(state: Game2State, targetWorldX: number, tar
   p.attackCooldownSec = cfg.weapon.knifeCooldownSec;
 
   const mainItem = getActiveMainHandItem(p);
-  const hasKnife = mainItem !== null && mainItem.itemId === 'white_knife' && (mainItem.durability ?? 0) > 0;
-  const rangePx = (hasKnife ? cfg.weapon.knifeRangeTiles : 1.15) * state.tileSize;
+  const hasWeapon = mainItem !== null && mainItem.category === 'weapon' && (mainItem.durability ?? 0) > 0;
+  const rangePx = (hasWeapon ? cfg.weapon.knifeRangeTiles : 1.15) * state.tileSize;
   const atk = getPlayerEffectiveAtk(state);
-  emitSound(state, hasKnife ? 'knife_swing' : 'punch_swing');
+  emitSound(state, hasWeapon ? 'knife_swing' : 'punch_swing');
 
   let hitAny = false;
   const deadIds = new Set<string>();
@@ -625,7 +677,14 @@ export function triggerPlayerAttack(state: Game2State, targetWorldX: number, tar
       state.kills++;
       const drop = rollZombieLootDrop(state);
       if (drop) {
-        state.drops.push({ id: `gdrop_${state.nextId++}`, x: z.x, y: z.y, item: drop, ageSec: 0 });
+        state.drops.push({
+          id: `gdrop_${state.nextId++}`,
+          x: z.x,
+          y: z.y,
+          item: drop,
+          ageSec: 0,
+          source: 'zombie',
+        });
         addWorldFloat(state, z.x, z.y - 36, `+${ITEM_META[drop.itemId].name}`, '#4ade80');
       }
     }
@@ -635,14 +694,110 @@ export function triggerPlayerAttack(state: Game2State, targetWorldX: number, tar
 
   if (hitAny) {
     emitSound(state, 'hit_impact');
+    if (hasWeapon && mainItem) {
+      mainItem.durability = Math.max(0, (mainItem.durability ?? 1) - 1);
+      if (mainItem.durability <= 0) {
+        p.hotbar[p.selectedHotbarIndex] = null;
+        emitSound(state, 'weapon_break');
+        addWorldFloat(state, p.x, p.y - 38, `${ITEM_META[mainItem.itemId].name}损坏!`, '#facc15');
+      }
+    }
+    return true;
   }
 
-  if (hitAny && hasKnife && mainItem) {
-    mainItem.durability = Math.max(0, (mainItem.durability ?? 1) - 1);
-    if (mainItem.durability <= 0) {
-      p.hotbar[p.selectedHotbarIndex] = null;
-      emitSound(state, 'weapon_break');
-      addWorldFloat(state, p.x, p.y - 38, `小刀损坏!`, '#facc15');
+  // If no zombie was hit, check destructible Trees (wood_axe) and Rocks (wood_pickaxe)!
+  let bestTarget: WorldObstacle | null = null;
+  let bestDist = Infinity;
+  for (const o of state.obstacles) {
+    if (o.kind !== 'tree' && o.kind !== 'rock') continue;
+    const ocx = o.x + o.w / 2;
+    const ocy = o.y + o.h / 2;
+    const dx = ocx - p.x;
+    const dy = ocy - p.y;
+    const dist = Math.hypot(dx, dy);
+    const hitRadius = Math.max(o.w, o.h) * 0.55;
+    if (dist > rangePx + hitRadius) continue;
+
+    const angToO = Math.atan2(dy, dx);
+    let diff = angToO - angle;
+    while (diff > Math.PI) diff -= Math.PI * 2;
+    while (diff < -Math.PI) diff += Math.PI * 2;
+    if (dist > 34 && Math.abs(diff) > (60 * Math.PI) / 180) continue;
+
+    if (!hasClearLineOfSight(state, p.x, p.y, ocx, ocy, o.id)) continue;
+    if (dist < bestDist) {
+      bestDist = dist;
+      bestTarget = o;
+    }
+  }
+
+  if (bestTarget) {
+    const ocx = bestTarget.x + bestTarget.w / 2;
+    const ocy = bestTarget.y + bestTarget.h / 2;
+    if (bestTarget.kind === 'tree') {
+      if (mainItem && mainItem.itemId === 'wood_axe' && (mainItem.durability ?? 0) > 0) {
+        const maxHp = bestTarget.maxHp ?? Math.max(1, Math.round(cfg.material.treeChopHits ?? 3));
+        bestTarget.maxHp = maxHp;
+        bestTarget.hp = Math.max(0, (bestTarget.hp ?? maxHp) - 1);
+        emitSound(state, 'chop_wood');
+
+        mainItem.durability = Math.max(0, (mainItem.durability ?? 1) - 1);
+        if (mainItem.durability <= 0) {
+          p.hotbar[p.selectedHotbarIndex] = null;
+          emitSound(state, 'weapon_break');
+          addWorldFloat(state, p.x, p.y - 38, `木斧损坏!`, '#facc15');
+        }
+
+        if (bestTarget.hp <= 0) {
+          const yieldAmt = Math.max(1, Math.round(cfg.material.treeWoodYield ?? 10));
+          state.obstacles = state.obstacles.filter((o) => o.id !== bestTarget!.id);
+          state.drops.push({
+            id: `hdrop_${state.nextId++}`,
+            x: ocx,
+            y: ocy,
+            item: createItemStack(`wood_${state.nextId++}`, 'wood', yieldAmt),
+            ageSec: 0,
+            source: 'harvest',
+          });
+          addWorldFloat(state, ocx, ocy - 20, `+${yieldAmt} 木材`, '#4ade80');
+        } else {
+          addWorldFloat(state, ocx, ocy - 20, `砍伐 (${bestTarget.hp}/${maxHp})`, '#fef08a');
+        }
+      } else {
+        addWorldFloat(state, ocx, ocy - 20, `需木斧砍伐`, '#fca5a5');
+      }
+    } else if (bestTarget.kind === 'rock') {
+      if (mainItem && mainItem.itemId === 'wood_pickaxe' && (mainItem.durability ?? 0) > 0) {
+        const maxHp = bestTarget.maxHp ?? Math.max(1, Math.round(cfg.material.rockMineHits ?? 5));
+        bestTarget.maxHp = maxHp;
+        bestTarget.hp = Math.max(0, (bestTarget.hp ?? maxHp) - 1);
+        emitSound(state, 'mine_stone');
+
+        mainItem.durability = Math.max(0, (mainItem.durability ?? 1) - 1);
+        if (mainItem.durability <= 0) {
+          p.hotbar[p.selectedHotbarIndex] = null;
+          emitSound(state, 'weapon_break');
+          addWorldFloat(state, p.x, p.y - 38, `木镐损坏!`, '#facc15');
+        }
+
+        if (bestTarget.hp <= 0) {
+          const yieldAmt = Math.max(1, Math.round(cfg.material.rockStoneYield ?? 10));
+          state.obstacles = state.obstacles.filter((o) => o.id !== bestTarget!.id);
+          state.drops.push({
+            id: `hdrop_${state.nextId++}`,
+            x: ocx,
+            y: ocy,
+            item: createItemStack(`stone_${state.nextId++}`, 'stone', yieldAmt),
+            ageSec: 0,
+            source: 'harvest',
+          });
+          addWorldFloat(state, ocx, ocy - 20, `+${yieldAmt} 石头`, '#4ade80');
+        } else {
+          addWorldFloat(state, ocx, ocy - 20, `开采 (${bestTarget.hp}/${maxHp})`, '#fef08a');
+        }
+      } else {
+        addWorldFloat(state, ocx, ocy - 20, `需木镐开采`, '#fca5a5');
+      }
     }
   }
 
@@ -658,6 +813,7 @@ export function getSlotStack(state: Game2State, addr: SlotAddress): ItemStack | 
   if (addr.loc === 'hotbar') return p.hotbar[addr.index] ?? null;
   if (addr.loc === 'backpack') return p.backpack[addr.index] ?? null;
   if (addr.loc === 'craft') return p.craftGrid[addr.index] ?? null;
+  if (addr.loc === 'chest') return state.safeHouse.chest[addr.index] ?? null;
   if (addr.loc === 'offHand') return p.equipment.offHand;
   return p.equipment.chestArmor;
 }
@@ -667,6 +823,7 @@ export function setSlotStack(state: Game2State, addr: SlotAddress, val: ItemStac
   if (addr.loc === 'hotbar') p.hotbar[addr.index] = val;
   else if (addr.loc === 'backpack') p.backpack[addr.index] = val;
   else if (addr.loc === 'craft') p.craftGrid[addr.index] = val;
+  else if (addr.loc === 'chest') state.safeHouse.chest[addr.index] = val;
   else if (addr.loc === 'offHand') p.equipment.offHand = val;
   else p.equipment.chestArmor = val;
 }
@@ -725,33 +882,46 @@ export function moveOrSwapSlots(
   return { ok: true };
 }
 
-/** Shift+Click or Double-Click quick transfer (MC style!) */
-export function quickTransferSlot(state: Game2State, addr: SlotAddress): { ok: boolean; message?: string } {
+/** Shift+Click or Double-Click quick transfer (MC style, supports 10x5 chest!) */
+export function quickTransferSlot(
+  state: Game2State,
+  addr: SlotAddress,
+  preferChest = false
+): { ok: boolean; message?: string } {
   const item = getSlotStack(state, addr);
   if (!item) return { ok: false };
   const p = state.player;
 
-  // Armor quick equip / unequip
-  if (item.category === 'armor' && addr.loc !== 'chestArmor' && !p.equipment.chestArmor) {
+  // Armor quick equip when NOT transferring into chest
+  if (!preferChest && item.category === 'armor' && addr.loc !== 'chestArmor' && addr.loc !== 'chest' && !p.equipment.chestArmor) {
     p.equipment.chestArmor = item;
     setSlotStack(state, addr, null);
     return { ok: true };
   }
 
-  const targetList: { loc: 'hotbar' | 'backpack'; arr: Array<ItemStack | null> } =
-    addr.loc === 'hotbar'
-      ? { loc: 'backpack', arr: p.backpack }
-      : { loc: 'hotbar', arr: p.hotbar };
+  let targetContainers: Array<Array<ItemStack | null>>;
+  if (addr.loc === 'chest') {
+    targetContainers = [p.backpack, p.hotbar];
+  } else if (preferChest) {
+    targetContainers = [state.safeHouse.chest];
+  } else if (addr.loc === 'hotbar') {
+    targetContainers = [p.backpack];
+  } else if (addr.loc === 'backpack') {
+    targetContainers = [p.hotbar];
+  } else {
+    targetContainers = [p.hotbar, p.backpack];
+  }
 
-  // Try stacking into existing matching stack first
   if (ITEM_META[item.itemId].stackable) {
     const maxS = getMaxStackForItem(item.itemId);
-    for (let i = 0; i < targetList.arr.length && item.count > 0; i++) {
-      const slot = targetList.arr[i];
-      if (slot && slot.itemId === item.itemId && slot.count < maxS) {
-        const take = Math.min(item.count, maxS - slot.count);
-        slot.count += take;
-        item.count -= take;
+    for (const arr of targetContainers) {
+      for (let i = 0; i < arr.length && item.count > 0; i++) {
+        const slot = arr[i];
+        if (slot && slot.itemId === item.itemId && slot.count < maxS) {
+          const take = Math.min(item.count, maxS - slot.count);
+          slot.count += take;
+          item.count -= take;
+        }
       }
     }
     if (item.count <= 0) {
@@ -760,18 +930,10 @@ export function quickTransferSlot(state: Game2State, addr: SlotAddress): { ok: b
     }
   }
 
-  const emptyIdx = targetList.arr.findIndex((x) => x === null);
-  if (emptyIdx >= 0) {
-    targetList.arr[emptyIdx] = item;
-    setSlotStack(state, addr, null);
-    return { ok: true };
-  }
-
-  // Fallback to other container if coming from craft/offHand/chestArmor
-  if (addr.loc !== 'hotbar' && addr.loc !== 'backpack') {
-    const bpEmpty = p.backpack.findIndex((x) => x === null);
-    if (bpEmpty >= 0) {
-      p.backpack[bpEmpty] = item;
+  for (const arr of targetContainers) {
+    const emptyIdx = arr.findIndex((x) => x === null);
+    if (emptyIdx >= 0) {
+      arr[emptyIdx] = item;
       setSlotStack(state, addr, null);
       return { ok: true };
     }
@@ -962,8 +1124,14 @@ export function skipNightBySleeping(state: Game2State): { ok: boolean; message?:
   state.day += 1;
   state.timeInCycleSec = 0;
   state.totalElapsedSec += remainingNightSec;
+  refreshDailyHouseLoot(state);
   addWorldFloat(state, p.x, p.y - 30, `🌅 第 ${state.day} 天破晓!`, '#fef08a');
   return { ok: true };
+}
+
+export function hasActiveHammer(state: Game2State): boolean {
+  const main = getActiveMainHandItem(state.player);
+  return main !== null && main.itemId === 'hammer' && (main.durability ?? 0) > 0;
 }
 
 export function canRepairDoorMaterials(state: Game2State): boolean {
@@ -974,18 +1142,45 @@ export function canRepairDoorMaterials(state: Game2State): boolean {
   );
 }
 
+export function canRepairDoor(state: Game2State): {
+  ok: boolean;
+  hasHammer: boolean;
+  hasMaterials: boolean;
+} {
+  const hasHammer = hasActiveHammer(state);
+  const hasMaterials = canRepairDoorMaterials(state);
+  return { ok: hasHammer && hasMaterials, hasHammer, hasMaterials };
+}
+
 export function repairSafeHouseDoor(state: Game2State): { ok: boolean; message?: string } {
   if (state.status !== 'playing') return { ok: false };
   const cfg = getGame2Config();
   const sh = state.safeHouse;
   if (sh.durability >= sh.maxDurability) return { ok: false };
-  if (!canRepairDoorMaterials(state)) return { ok: false };
+  const main = getActiveMainHandItem(state.player);
+  if (!main || main.itemId !== 'hammer' || (main.durability ?? 0) <= 0) {
+    return { ok: false, message: '修理房门必须手持锤子！' };
+  }
+  if (!canRepairDoorMaterials(state)) {
+    return {
+      ok: false,
+      message: `材料不足，需要 ${cfg.material.repairDoorWoodCost} 木材 + ${cfg.material.repairDoorStoneCost} 石头`,
+    };
+  }
 
   consumeItemFromInventory(state.player, 'wood', cfg.material.repairDoorWoodCost);
   consumeItemFromInventory(state.player, 'stone', cfg.material.repairDoorStoneCost);
+  const durCost = Math.max(1, Math.round(cfg.weapon.hammerRepairDurCost ?? 2));
+  main.durability = Math.max(0, (main.durability ?? durCost) - durCost);
   sh.durability = Math.min(sh.maxDurability, sh.durability + cfg.player.repairDoorDurability);
   emitSound(state, 'door_repair');
   addWorldFloat(state, sh.doorX, sh.doorY - 14, `房门 +${cfg.player.repairDoorDurability} 耐久`, '#4ade80');
+
+  if (main.durability <= 0) {
+    state.player.hotbar[state.player.selectedHotbarIndex] = null;
+    emitSound(state, 'weapon_break');
+    addWorldFloat(state, state.player.x, state.player.y - 38, `锤子损坏!`, '#facc15');
+  }
   return { ok: true };
 }
 
@@ -1023,10 +1218,16 @@ export function applyGame2LiveCheat(state: Game2State, cmd: Game2LiveCheat): voi
       addItemToInventory(p, createItemStack(`ch_${state.nextId++}`, 'bandage', 5));
       addItemToInventory(p, createItemStack(`ch_${state.nextId++}`, 'antidote', 5));
       break;
+    case 'give_tools':
+      addItemToInventory(p, createItemStack(`ch_${state.nextId++}`, 'wood_axe', 1));
+      addItemToInventory(p, createItemStack(`ch_${state.nextId++}`, 'wood_pickaxe', 1));
+      addItemToInventory(p, createItemStack(`ch_${state.nextId++}`, 'hammer', 1));
+      break;
     case 'toggle_day_night':
       if (isNightTime(state)) {
         state.timeInCycleSec = 0;
         state.day += 1;
+        refreshDailyHouseLoot(state);
       } else {
         state.timeInCycleSec = cfg.zombie.dayDurationSec + 1;
       }
@@ -1056,6 +1257,7 @@ export function stepGame2(state: Game2State, rawDtSec: number, input: InputState
   if (state.timeInCycleSec >= cycleLen) {
     state.timeInCycleSec -= cycleLen;
     state.day += 1;
+    refreshDailyHouseLoot(state);
   }
 
   let mx = (input.right ? 1 : 0) - (input.left ? 1 : 0);

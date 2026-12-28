@@ -4,6 +4,7 @@ import type { GearRarity, ItemCategory, ItemId, ItemStack, PlayerEntity } from '
 export const HOTBAR_SIZE = 9;  // 1-9 + 1 offHand = 10 quick slots total
 export const BACKPACK_SIZE = 20; // 10 x 2
 export const CRAFT_GRID_SIZE = 4; // 2 x 2
+export const CHEST_SIZE = 50; // 10 x 5 safe-house storage chest
 
 export const RARITY_META: Record<GearRarity, { name: string; color: string; bg: string }> = {
   white: { name: '白色', color: '#e5e7eb', bg: 'rgba(229,231,235,0.12)' },
@@ -101,10 +102,53 @@ export const ITEM_META: Record<ItemId, ItemMeta> = {
     stackable: false,
     description: () => {
       const w = getGame2Config().weapon;
-      return `白色近战武器：攻击 +${w.knifeAtk}，满耐久 ${w.knifeMaxDurability}；放入 2×2 合成栏可将 2~4 把同款合并（总耐久 ×${w.synthBonusMult}）。`;
+      return `白色近战武器：攻击 +${w.knifeAtk}，满耐久 ${w.knifeMaxDurability}；不可用于采集树木或矿石；可 2~4 件同款合成（总耐久 ×${w.synthBonusMult}）。`;
+    },
+  },
+  wood_axe: {
+    id: 'wood_axe',
+    name: '木斧',
+    category: 'weapon',
+    rarity: 'white',
+    stackable: false,
+    description: () => {
+      const c = getGame2Config();
+      return `伐木工具武器：攻击 +${c.weapon.axeAtk}，满耐久 ${c.weapon.axeMaxDurability}；砍树 ${c.material.treeChopHits} 下掉落 ${c.material.treeWoodYield} 木材（每次 -1 耐久），仅民房低概率刷新。`;
+    },
+  },
+  wood_pickaxe: {
+    id: 'wood_pickaxe',
+    name: '木镐',
+    category: 'weapon',
+    rarity: 'white',
+    stackable: false,
+    description: () => {
+      const c = getGame2Config();
+      return `采石工具武器：攻击 +${c.weapon.pickaxeAtk}，满耐久 ${c.weapon.pickaxeMaxDurability}；挖石头 ${c.material.rockMineHits} 下掉落 ${c.material.rockStoneYield} 石头（每次 -1 耐久），仅民房低概率刷新。`;
+    },
+  },
+  hammer: {
+    id: 'hammer',
+    name: '锤子',
+    category: 'weapon',
+    rarity: 'white',
+    stackable: false,
+    description: () => {
+      const c = getGame2Config();
+      return `修缮工具武器：攻击 +${c.weapon.hammerAtk}，满耐久 ${c.weapon.hammerMaxDurability}；修复安全屋房门必备（每次消耗 ${c.weapon.hammerRepairDurCost} 耐久），仅民房卧室 1% 概率刷新。`;
     },
   },
 };
+
+export function getWeaponAtkBonus(item: ItemStack | null): number {
+  if (!item || item.category !== 'weapon' || (item.durability ?? 0) <= 0) return 0;
+  const w = getGame2Config().weapon;
+  if (item.itemId === 'white_knife') return w.knifeAtk;
+  if (item.itemId === 'wood_axe') return w.axeAtk;
+  if (item.itemId === 'wood_pickaxe') return w.pickaxeAtk;
+  if (item.itemId === 'hammer') return w.hammerAtk;
+  return 0;
+}
 
 export function getMaxStackForItem(itemId: ItemId): number {
   const cfg = getGame2Config();
@@ -139,8 +183,20 @@ export function createItemStack(
       maxDurability: maxDur,
     };
   }
-  if (itemId === 'white_knife') {
-    const maxDur = Math.max(1, cfg.weapon.knifeMaxDurability);
+  if (
+    itemId === 'white_knife' ||
+    itemId === 'wood_axe' ||
+    itemId === 'wood_pickaxe' ||
+    itemId === 'hammer'
+  ) {
+    const maxDur =
+      itemId === 'white_knife'
+        ? Math.max(1, cfg.weapon.knifeMaxDurability)
+        : itemId === 'wood_axe'
+        ? Math.max(1, cfg.weapon.axeMaxDurability)
+        : itemId === 'wood_pickaxe'
+        ? Math.max(1, cfg.weapon.pickaxeMaxDurability)
+        : Math.max(1, cfg.weapon.hammerMaxDurability);
     const dur =
       customDurability !== undefined ? Math.max(1, Math.min(maxDur, Math.round(customDurability))) : maxDur;
     return {

@@ -13,7 +13,34 @@ export type ItemId =
   | 'bandage'
   | 'antidote'
   | 'white_armor'
-  | 'white_knife';
+  | 'white_knife'
+  | 'wood_axe'
+  | 'wood_pickaxe'
+  | 'hammer';
+
+export type RoomKind = 'living' | 'bedroom' | 'kitchen' | 'bathroom';
+export type HouseLayoutType = '2b1l1k1b' | '3b1l1k2b' | '4b2l1k2b';
+
+export interface HouseRoom {
+  kind: RoomKind;
+  label: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export interface VillageHouse {
+  id: string;
+  layout: HouseLayoutType;
+  layoutName: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  rooms: HouseRoom[];
+  entrances: Array<{ x: number; y: number; w: number; h: number }>;
+}
 
 export interface ItemStack {
   uid: string;
@@ -96,6 +123,7 @@ export interface GroundDrop {
   y: number;
   item: ItemStack;
   ageSec: number;
+  source?: 'zombie' | 'house' | 'harvest';
 }
 
 export interface WorldObstacle {
@@ -105,6 +133,8 @@ export interface WorldObstacle {
   y: number;
   w: number;
   h: number;
+  hp?: number;
+  maxHp?: number;
 }
 
 export interface SafeHouseState {
@@ -116,6 +146,11 @@ export interface SafeHouseState {
   bedY: number;
   bedW: number;
   bedH: number;
+  chestX: number; // world center of 10x5 storage chest
+  chestY: number;
+  chestW: number;
+  chestH: number;
+  chest: Array<ItemStack | null>; // 50 slots (10x5)
   doorX: number; // world center of front door
   doorY: number;
   doorW: number;
@@ -194,6 +229,13 @@ export interface Game2Config {
     knifeMaxDurability: number;
     knifeRangeTiles: number;
     knifeCooldownSec: number;
+    axeAtk: number;
+    axeMaxDurability: number;
+    pickaxeAtk: number;
+    pickaxeMaxDurability: number;
+    hammerAtk: number;
+    hammerMaxDurability: number;
+    hammerRepairDurCost: number;
     dropChancePct: number;
     dropMinDurPct: number;
     dropMaxDurPct: number;
@@ -205,6 +247,13 @@ export interface Game2Config {
     maxStack: number;
     repairDoorWoodCost: number;
     repairDoorStoneCost: number;
+    treeChopHits: number;
+    treeWoodYield: number;
+    rockMineHits: number;
+    rockStoneYield: number;
+    kitchenLootPct: number;
+    bedroomGearPct: number;
+    bedroomHammerPct: number;
   };
   food: {
     riceDropPct: number;
@@ -237,6 +286,7 @@ export interface Game2LiveCheat {
     | 'give_knife_pair'
     | 'give_armor_pair'
     | 'give_medicine'
+    | 'give_tools'
     | 'toggle_day_night'
     | 'spawn_zombies'
     | 'clear_zombies'
@@ -259,6 +309,8 @@ export interface Game2State {
   kills: number;
   player: PlayerEntity;
   safeHouse: SafeHouseState;
+  houses: VillageHouse[];
+  lastHouseLootDay: number;
   obstacles: WorldObstacle[];
   zombies: ZombieEntity[];
   drops: GroundDrop[];
