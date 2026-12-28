@@ -800,6 +800,81 @@ body,
   color: #dcfce7;
 }
 
+/* Save / Load 7-Slot List */
+.g2-save-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.g2-save-slot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 9px 12px;
+  border-radius: 9px;
+  background: rgba(24, 32, 28, 0.82);
+  border: 1px solid rgba(148, 163, 184, 0.24);
+}
+
+.g2-save-slot.empty {
+  opacity: 0.72;
+  border-style: dashed;
+}
+
+.g2-save-slot-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.g2-save-slot-title {
+  font-size: 13px;
+  font-weight: 800;
+  color: #f1f5f9;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.g2-slot-tag {
+  font-size: 10px;
+  font-weight: 800;
+  padding: 1px 6px;
+  border-radius: 999px;
+}
+
+.g2-slot-tag.auto {
+  background: rgba(56, 189, 248, 0.18);
+  border: 1px solid rgba(56, 189, 248, 0.5);
+  color: #7dd3fc;
+}
+
+.g2-slot-tag.manual {
+  background: rgba(250, 204, 21, 0.16);
+  border: 1px solid rgba(250, 204, 21, 0.45);
+  color: #fef08a;
+}
+
+.g2-save-slot-meta {
+  font-size: 11.5px;
+  color: #cbd5e1;
+}
+
+.g2-save-slot-time {
+  font-size: 10.5px;
+  color: var(--muted);
+}
+
+.g2-save-slot-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
 /* Guide UI */
 .g2-guide-body {
   display: flex;

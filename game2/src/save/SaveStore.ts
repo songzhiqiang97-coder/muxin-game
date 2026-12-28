@@ -1,11 +1,15 @@
 import type { Game2State } from '../core/types';
 
+export const AUTO_SAVE_SLOT_COUNT = 2;
+export const MANUAL_SAVE_SLOT_COUNT = 5;
+export const AUTO_SAVE_INTERVAL_SEC = 600; // 10 minutes
+
 export interface Game2Keybindings {
   moveUp: string;
   moveDown: string;
   moveLeft: string;
   moveRight: string;
-  interact: string; // F: bed sleep/wake/hold-2s skip night, door repair
+  interact: string; // F: bed sleep/wake/hold-2s skip night, chest, door repair
   swapHand: string; // R: swap main-hand & off-hand
   openBag: string;  // E: backpack & 2x2 craft
   pause: string;    // Escape: pause menu
@@ -20,11 +24,27 @@ export interface Game2Settings {
   keys: Game2Keybindings;
 }
 
+export interface Game2SaveSlotEntry {
+  slotId: string;
+  kind: 'auto' | 'manual';
+  slotIndex: number; // 0..1 for auto, 0..4 for manual
+  label: string;
+  savedAt: string;
+  day: number;
+  phase: '白天' | '夜晚';
+  kills: number;
+  hp: number;
+  maxHp: number;
+  doorDurability: number;
+  doorMaxDurability: number;
+  state: Game2State;
+}
+
 export interface Game2SoloSave {
   bestDay: number;
   bestKills: number;
   updatedAt: string;
-  activeRun: Game2State | null;
+  activeRun: Game2State | null; // Used exclusively for "继续游戏" (saved on pause / return to menu / page close)
 }
 
 export interface Game2CoopSave {
@@ -36,14 +56,25 @@ export interface Game2CoopSave {
 }
 
 export interface Game2SaveStore {
+  // Quick-resume session ("继续游戏")
   loadSolo(): Game2SoloSave;
   saveSolo(save: Game2SoloSave): void;
   clearSoloRun(): void;
 
+  // 7-slot Solo Save System (2 rolling 10-min Auto Slots + 5 Manual Slots)
+  listAutoSlots(): Array<Game2SaveSlotEntry | null>;
+  listManualSlots(): Array<Game2SaveSlotEntry | null>;
+  pushAutoSave(state: Game2State, phase: '白天' | '夜晚'): void;
+  saveManualSlot(slotIndex: number, state: Game2State, phase: '白天' | '夜晚'): void;
+  deleteManualSlot(slotIndex: number): void;
+  loadSlotState(kind: 'auto' | 'manual', slotIndex: number): Game2State | null;
+
+  // Isolated Co-op Save Namespace
   listCoopSaves(): Game2CoopSave[];
   saveCoop(save: Game2CoopSave): void;
   deleteCoop(slotId: string): void;
 
+  // Settings & Keybindings
   loadSettings(): Game2Settings;
   saveSettings(settings: Game2Settings): void;
   resetSettings(): Game2Settings;
@@ -92,45 +123,113 @@ export function formatKeyCodeLabel(code: string): string {
   return code;
 }
 
-const SOLO_KEY = 'muxin_game2::v5::solo::default';
+const SOLO_CONTINUE_KEY = 'muxin_game2::v5::solo::continue';
+const SOLO_AUTO_SLOTS_KEY = 'muxin_game2::v5::solo::slots::auto';
+const SOLO_MANUAL_SLOTS_KEY = 'muxin_game2::v5::solo::slots::manual';
 const COOP_KEY = 'muxin_game2::v5::coop::slots';
 const SETTINGS_KEY = 'muxin_game2::settings::v1';
+
+function validateAndSanitizeV5Run(run: Game2State | null | undefined): Game2State | null {
+  if (!run) return null;
+  const ok =
+    run.version === 5 &&
+    run.player &&
+    Array.isArray(run.player.hotbar) &&
+    run.player.hotbar.length === 9 &&
+    Array.isArray(run.player.backpack) &&
+    run.player.backpack.length === 20 &&
+    Array.isArray(run.player.craftGrid) &&
+    run.player.craftGrid.length === 4 &&
+    run.player.equipment !== undefined &&
+    run.safeHouse &&
+    Array.isArray(run.safeHouse.chest) &&
+    run.safeHouse.chest.length === 50 &&
+    Array.isArray(run.houses);
+  if (!ok) return null;
+  if (!Array.isArray(run.pendingSounds)) run.pendingSounds = [];
+  if (typeof run.coopSkipReadyCount !== 'number') run.coopSkipReadyCount = 0;
+  if (typeof run.growlCooldownSec !== 'number') run.growlCooldownSec = 4;
+  if (typeof run.player.skipNightConfirmed !== 'boolean') run.player.skipNightConfirmed = false;
+  if (typeof run.player.lastStepCycle !== 'number') run.player.lastStepCycle = 0;
+  if (typeof run.lastHouseLootDay !== 'number') run.lastHouseLootDay = run.day;
+  return run;
+}
+
+function cloneCleanState(state: Game2State): Game2State {
+  return JSON.parse(JSON.stringify({ ...state, floats: [], pendingSounds: [] })) as Game2State;
+}
+
+function makeSlotEntry(
+  kind: 'auto' | 'manual',
+  slotIndex: number,
+  state: Game2State,
+  phase: '白天' | '夜晚'
+): Game2SaveSlotEntry {
+  const clean = cloneCleanState(state);
+  return {
+    slotId: `${kind}_${slotIndex}`,
+    kind,
+    slotIndex,
+    label: kind === 'auto' ? `自动存档 ${slotIndex + 1}` : `手动存档 ${slotIndex + 1}`,
+    savedAt: new Date().toLocaleString(),
+    day: clean.day,
+    phase,
+    kills: clean.kills,
+    hp: Math.ceil(clean.player.hp),
+    maxHp: clean.player.maxHp,
+    doorDurability: clean.safeHouse.durability,
+    doorMaxDurability: clean.safeHouse.maxDurability,
+    state: clean,
+  };
+}
+
+function readSlotArray(storageKey: string, expectedLen: number, kind: 'auto' | 'manual'): Array<Game2SaveSlotEntry | null> {
+  const empty = Array.from({ length: expectedLen }, () => null as Game2SaveSlotEntry | null);
+  try {
+    if (typeof window === 'undefined') return empty;
+    const raw = window.localStorage.getItem(storageKey);
+    if (!raw) return empty;
+    const arr = JSON.parse(raw);
+    if (!Array.isArray(arr)) return empty;
+    for (let i = 0; i < expectedLen; i++) {
+      const entry = arr[i] as Game2SaveSlotEntry | null;
+      if (entry && validateAndSanitizeV5Run(entry.state)) {
+        empty[i] = {
+          ...entry,
+          kind,
+          slotIndex: i,
+          slotId: `${kind}_${i}`,
+          label: kind === 'auto' ? `自动存档 ${i + 1}` : `手动存档 ${i + 1}`,
+        };
+      }
+    }
+    return empty;
+  } catch {
+    return empty;
+  }
+}
+
+function writeSlotArray(storageKey: string, slots: Array<Game2SaveSlotEntry | null>): void {
+  try {
+    if (typeof window === 'undefined') return;
+    window.localStorage.setItem(storageKey, JSON.stringify(slots));
+  } catch {
+    // ignore storage quota errors
+  }
+}
 
 export class LocalGame2SaveStore implements Game2SaveStore {
   loadSolo(): Game2SoloSave {
     try {
-      const raw = window.localStorage.getItem(SOLO_KEY);
+      if (typeof window === 'undefined') return { bestDay: 1, bestKills: 0, updatedAt: '', activeRun: null };
+      const raw = window.localStorage.getItem(SOLO_CONTINUE_KEY);
       if (!raw) return { bestDay: 1, bestKills: 0, updatedAt: '', activeRun: null };
       const parsed = JSON.parse(raw) as Game2SoloSave;
-      const run = parsed.activeRun;
-      const validV5 =
-        run &&
-        run.version === 5 &&
-        run.player &&
-        Array.isArray(run.player.hotbar) &&
-        run.player.hotbar.length === 9 &&
-        Array.isArray(run.player.backpack) &&
-        run.player.backpack.length === 20 &&
-        Array.isArray(run.player.craftGrid) &&
-        run.player.craftGrid.length === 4 &&
-        run.player.equipment !== undefined &&
-        run.safeHouse &&
-        Array.isArray(run.safeHouse.chest) &&
-        run.safeHouse.chest.length === 50 &&
-        Array.isArray(run.houses);
-      if (validV5 && run) {
-        if (!Array.isArray(run.pendingSounds)) run.pendingSounds = [];
-        if (typeof run.coopSkipReadyCount !== 'number') run.coopSkipReadyCount = 0;
-        if (typeof run.growlCooldownSec !== 'number') run.growlCooldownSec = 4;
-        if (typeof run.player.skipNightConfirmed !== 'boolean') run.player.skipNightConfirmed = false;
-        if (typeof run.player.lastStepCycle !== 'number') run.player.lastStepCycle = 0;
-        if (typeof run.lastHouseLootDay !== 'number') run.lastHouseLootDay = run.day;
-      }
       return {
         bestDay: typeof parsed.bestDay === 'number' ? parsed.bestDay : 1,
         bestKills: typeof parsed.bestKills === 'number' ? parsed.bestKills : 0,
         updatedAt: parsed.updatedAt ?? '',
-        activeRun: validV5 ? run : null,
+        activeRun: validateAndSanitizeV5Run(parsed.activeRun),
       };
     } catch {
       return { bestDay: 1, bestKills: 0, updatedAt: '', activeRun: null };
@@ -139,11 +238,12 @@ export class LocalGame2SaveStore implements Game2SaveStore {
 
   saveSolo(save: Game2SoloSave): void {
     try {
+      if (typeof window === 'undefined') return;
       const clean: Game2SoloSave = {
         ...save,
-        activeRun: save.activeRun ? { ...save.activeRun, floats: [], pendingSounds: [] } : null,
+        activeRun: save.activeRun ? cloneCleanState(save.activeRun) : null,
       };
-      window.localStorage.setItem(SOLO_KEY, JSON.stringify(clean));
+      window.localStorage.setItem(SOLO_CONTINUE_KEY, JSON.stringify(clean));
     } catch {
       // ignore storage quota errors
     }
@@ -154,8 +254,58 @@ export class LocalGame2SaveStore implements Game2SaveStore {
     this.saveSolo({ ...cur, activeRun: null });
   }
 
+  listAutoSlots(): Array<Game2SaveSlotEntry | null> {
+    return readSlotArray(SOLO_AUTO_SLOTS_KEY, AUTO_SAVE_SLOT_COUNT, 'auto');
+  }
+
+  listManualSlots(): Array<Game2SaveSlotEntry | null> {
+    return readSlotArray(SOLO_MANUAL_SLOTS_KEY, MANUAL_SAVE_SLOT_COUNT, 'manual');
+  }
+
+  /**
+   * Rolling 2-slot auto-save triggered ONLY every 10 minutes of active gameplay.
+   * Shifts previous auto slot #1 into slot #2, and stores newest snapshot in slot #1.
+   */
+  pushAutoSave(state: Game2State, phase: '白天' | '夜晚'): void {
+    const current = this.listAutoSlots();
+    const newest = makeSlotEntry('auto', 0, state, phase);
+    const shifted: Array<Game2SaveSlotEntry | null> = [newest, null];
+    if (current[0]) {
+      shifted[1] = {
+        ...current[0],
+        slotIndex: 1,
+        slotId: 'auto_1',
+        label: '自动存档 2',
+      };
+    }
+    writeSlotArray(SOLO_AUTO_SLOTS_KEY, shifted);
+  }
+
+  saveManualSlot(slotIndex: number, state: Game2State, phase: '白天' | '夜晚'): void {
+    if (slotIndex < 0 || slotIndex >= MANUAL_SAVE_SLOT_COUNT) return;
+    const slots = this.listManualSlots();
+    slots[slotIndex] = makeSlotEntry('manual', slotIndex, state, phase);
+    writeSlotArray(SOLO_MANUAL_SLOTS_KEY, slots);
+  }
+
+  deleteManualSlot(slotIndex: number): void {
+    if (slotIndex < 0 || slotIndex >= MANUAL_SAVE_SLOT_COUNT) return;
+    const slots = this.listManualSlots();
+    slots[slotIndex] = null;
+    writeSlotArray(SOLO_MANUAL_SLOTS_KEY, slots);
+  }
+
+  loadSlotState(kind: 'auto' | 'manual', slotIndex: number): Game2State | null {
+    const slots = kind === 'auto' ? this.listAutoSlots() : this.listManualSlots();
+    const entry = slots[slotIndex];
+    if (!entry) return null;
+    const cloned = cloneCleanState(entry.state);
+    return validateAndSanitizeV5Run(cloned);
+  }
+
   listCoopSaves(): Game2CoopSave[] {
     try {
+      if (typeof window === 'undefined') return [];
       const raw = window.localStorage.getItem(COOP_KEY);
       if (!raw) return [];
       const arr = JSON.parse(raw);
@@ -167,6 +317,7 @@ export class LocalGame2SaveStore implements Game2SaveStore {
 
   saveCoop(save: Game2CoopSave): void {
     try {
+      if (typeof window === 'undefined') return;
       const list = this.listCoopSaves().filter((s) => s.slotId !== save.slotId);
       list.unshift(save);
       window.localStorage.setItem(COOP_KEY, JSON.stringify(list.slice(0, 6)));
@@ -177,6 +328,7 @@ export class LocalGame2SaveStore implements Game2SaveStore {
 
   deleteCoop(slotId: string): void {
     try {
+      if (typeof window === 'undefined') return;
       const list = this.listCoopSaves().filter((s) => s.slotId !== slotId);
       window.localStorage.setItem(COOP_KEY, JSON.stringify(list));
     } catch {
@@ -187,6 +339,7 @@ export class LocalGame2SaveStore implements Game2SaveStore {
   loadSettings(): Game2Settings {
     const def = createDefaultGame2Settings();
     try {
+      if (typeof window === 'undefined') return def;
       const raw = window.localStorage.getItem(SETTINGS_KEY);
       if (!raw) return def;
       const parsed = JSON.parse(raw) as Partial<Game2Settings>;
@@ -221,6 +374,7 @@ export class LocalGame2SaveStore implements Game2SaveStore {
 
   saveSettings(settings: Game2Settings): void {
     try {
+      if (typeof window === 'undefined') return;
       window.localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
     } catch {
       // ignore
