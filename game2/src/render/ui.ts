@@ -199,20 +199,22 @@ export class DoomsdayApp {
 
   private bindInputs(): void {
     window.addEventListener('keydown', (e) => {
-      if (e.target instanceof HTMLInputElement) return;
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+      const code = e.code;
       const k = e.key.toLowerCase();
 
-      if (k === 'e') {
+      // Use physical key `e.code` first so Windows Chinese IME never blocks E / F / WASD / 1-9!
+      if (code === 'KeyE' || k === 'e') {
         e.preventDefault();
         this.toggleBackpack();
         return;
       }
-      if (k === 'escape' && this.bagOpen) {
+      if ((code === 'Escape' || k === 'escape') && this.bagOpen) {
         e.preventDefault();
         this.toggleBackpack();
         return;
       }
-      if (k === 'f') {
+      if (code === 'KeyF' || k === 'f') {
         e.preventDefault();
         swapMainAndOffHand(this.state);
         this.persist();
@@ -222,6 +224,18 @@ export class DoomsdayApp {
       }
 
       // Hotbar keys 1-9 and 0 (slot 10)
+      if (/^Digit[1-9]$/.test(code)) {
+        selectHotbarSlot(this.state, Number(code.slice(5)) - 1);
+        this.syncHud();
+        if (this.bagOpen) this.syncModal();
+        return;
+      }
+      if (code === 'Digit0') {
+        selectHotbarSlot(this.state, 9);
+        this.syncHud();
+        if (this.bagOpen) this.syncModal();
+        return;
+      }
       if (k >= '1' && k <= '9') {
         selectHotbarSlot(this.state, Number(k) - 1);
         this.syncHud();
@@ -236,18 +250,19 @@ export class DoomsdayApp {
       }
 
       if (this.bagOpen) return;
-      if (k === 'w' || k === 'arrowup') this.input.up = true;
-      if (k === 's' || k === 'arrowdown') this.input.down = true;
-      if (k === 'a' || k === 'arrowleft') this.input.left = true;
-      if (k === 'd' || k === 'arrowright') this.input.right = true;
+      if (code === 'KeyW' || code === 'ArrowUp' || k === 'w' || k === 'arrowup') this.input.up = true;
+      if (code === 'KeyS' || code === 'ArrowDown' || k === 's' || k === 'arrowdown') this.input.down = true;
+      if (code === 'KeyA' || code === 'ArrowLeft' || k === 'a' || k === 'arrowleft') this.input.left = true;
+      if (code === 'KeyD' || code === 'ArrowRight' || k === 'd' || k === 'arrowright') this.input.right = true;
     });
 
     window.addEventListener('keyup', (e) => {
+      const code = e.code;
       const k = e.key.toLowerCase();
-      if (k === 'w' || k === 'arrowup') this.input.up = false;
-      if (k === 's' || k === 'arrowdown') this.input.down = false;
-      if (k === 'a' || k === 'arrowleft') this.input.left = false;
-      if (k === 'd' || k === 'arrowright') this.input.right = false;
+      if (code === 'KeyW' || code === 'ArrowUp' || k === 'w' || k === 'arrowup') this.input.up = false;
+      if (code === 'KeyS' || code === 'ArrowDown' || k === 's' || k === 'arrowdown') this.input.down = false;
+      if (code === 'KeyA' || code === 'ArrowLeft' || k === 'a' || k === 'arrowleft') this.input.left = false;
+      if (code === 'KeyD' || code === 'ArrowRight' || k === 'd' || k === 'arrowright') this.input.right = false;
     });
 
     window.addEventListener('blur', () => {

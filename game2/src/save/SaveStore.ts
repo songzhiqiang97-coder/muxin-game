@@ -34,11 +34,23 @@ export class LocalGame2SaveStore implements Game2SaveStore {
       const raw = window.localStorage.getItem(SOLO_KEY);
       if (!raw) return { bestDay: 1, bestKills: 0, updatedAt: '', activeRun: null };
       const parsed = JSON.parse(raw) as Game2SoloSave;
+      const run = parsed.activeRun;
+      const validV2 =
+        run &&
+        run.version === 2 &&
+        run.player &&
+        Array.isArray(run.player.hotbar) &&
+        run.player.hotbar.length === 10 &&
+        Array.isArray(run.player.backpack) &&
+        run.player.backpack.length === 20 &&
+        Array.isArray(run.player.craftGrid) &&
+        run.player.craftGrid.length === 4 &&
+        run.player.equipment !== undefined;
       return {
         bestDay: typeof parsed.bestDay === 'number' ? parsed.bestDay : 1,
         bestKills: typeof parsed.bestKills === 'number' ? parsed.bestKills : 0,
         updatedAt: parsed.updatedAt ?? '',
-        activeRun: parsed.activeRun && parsed.activeRun.version === 2 ? parsed.activeRun : null,
+        activeRun: validV2 ? run : null,
       };
     } catch {
       return { bestDay: 1, bestKills: 0, updatedAt: '', activeRun: null };
