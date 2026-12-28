@@ -1,3 +1,4 @@
+import type { SoundEvent } from '../audio/soundEngine';
 import { getGame2Config } from './config';
 import {
   addItemToInventory,
@@ -21,8 +22,20 @@ import type {
   ZombieEntity,
 } from './types';
 
-export const GAME2_STATE_VERSION = 2;
+export const GAME2_STATE_VERSION = 3;
 export const TILE_SIZE = 48;
+
+export function emitSound(state: Game2State, ev: SoundEvent): void {
+  if (!Array.isArray(state.pendingSounds)) state.pendingSounds = [];
+  if (state.pendingSounds.length < 24) state.pendingSounds.push(ev);
+}
+
+export function drainPendingSounds(state: Game2State): SoundEvent[] {
+  if (!Array.isArray(state.pendingSounds) || state.pendingSounds.length === 0) return [];
+  const out = state.pendingSounds.slice();
+  state.pendingSounds.length = 0;
+  return out;
+}
 export const MAP_TILES_W = 52;
 export const MAP_TILES_H = 52;
 const PLAYER_RADIUS = 14;
@@ -280,7 +293,9 @@ export function createNewGame2State(customSeed?: string): Game2State {
       hitFlashSec: 0,
       poison: null,
       isSleeping: false,
+      skipNightConfirmed: false,
       inSafeZone: true,
+      lastStepCycle: 0,
       equipment: {
         offHand: null,
         chestArmor: starterArmor,
@@ -298,15 +313,18 @@ export function createNewGame2State(customSeed?: string): Game2State {
     logs: [],
     nextId: 100,
     spawnAccumSec: 0,
+    growlCooldownSec: 3.5,
     coopSleepingCount: 0,
+    coopSkipReadyCount: 0,
     coopPartySize: 1,
+    pendingSounds: [],
   };
 
   for (let i = 0; i < 6; i++) {
     spawnOneZombieOutsideView(state);
   }
 
-  addSurvivalLog(state, `苏醒在末日新手村安全屋：WASD 移动 · 左键攻击 · 1~9/0 切栏 · F 切副手 · E 开背包`, 'system');
+  addSurvivalLog(state, `苏醒在末日新手村安全屋：WASD 移动 · 左键攻击 · 1~9 切栏 · R 切副手 · F 互动 · E 开背包`, 'system');
   return state;
 }
 
@@ -354,18 +372,19 @@ export function spawnOneZombieOutsideView(state: Game2State): boolean {
   if (state.zombies.length >= cfg.zombie.maxAlive) return false;
 
   const T = state.tileSize;
-  const minDistPx = (cfg.zombie.viewRadiusTiles + 1.2) * T;
-  const maxDistPx = (cfg.zombie.viewRadiusTiles + 11) * T;
+  const minTiles = Math.max(10, cfg.zombie.spawnMinDistTiles ?? 10);
+  const minDistPx = (minTiles + 0.35) * T;
+  const maxDistPx = (minTiles + 11) * T;
   const worldW = state.mapTilesW * T;
   const worldH = state.mapTilesH * T;
 
-  for (let attempt = 0; attempt < 25; attempt++) {
+  for (let attempt = 0; attempt < 30; attempt++) {
     const angle = Math.random() * Math.PI * 2;
     const dist = minDistPx + Math.random() * (maxDistPx - minDistPx);
     const zx = Math.max(T * 2, Math.min(worldW - T * 2, state.player.x + Math.cos(angle) * dist));
     const zy = Math.max(T * 2, Math.min(worldH - T * 2, state.player.y + Math.sin(angle) * dist));
 
-    if (Math.hypot(zx - state.player.x, zy - state.player.y) <= cfg.zombie.viewRadiusTiles * T + 18) continue;
+    if (Math.hypot(zx - state.player.x, zy - state.player.y) <= minTiles * T) continue;
     if (pointInSafeHouse(state.safeHouse, zx, zy, -40)) continue;
     if (isBlockedForEntity(state, zx, zy, ZOMBIE_RADIUS, true)) continue;
 
@@ -450,6 +469,7 @@ function handleZombieBitePlayer(state: Game2State, zombie: ZombieEntity): void {
   const armor = p.equipment.chestArmor;
   const hasIntactArmor = armor !== null && (armor.durability ?? 0) > 0;
   const effectiveDef = getPlayerEffectiveDef(state);
+  emitSound(state, 'hit_impact');
 
   if (hasIntactArmor && armor) {
     armor.durability = Math.max(0, (armor.durability ?? 1) - 1);
@@ -462,6 +482,7 @@ function handleZombieBitePlayer(state: Game2State, zombie: ZombieEntity): void {
     }
     if (armor.durability <= 0) {
       p.equipment.chestArmor = null;
+      emitSound(state, 'armor_break');
       addWorldFloat(state, p.x, p.y - 40, `胸甲损坏!`, '#facc15');
     }
   } else {
@@ -568,6 +589,7 @@ export function triggerPlayerAttack(state: Game2State, targetWorldX: number, tar
   const hasKnife = mainItem !== null && mainItem.itemId === 'white_knife' && (mainItem.durability ?? 0) > 0;
   const rangePx = (hasKnife ? cfg.weapon.knifeRangeTiles : 1.15) * state.tileSize;
   const atk = getPlayerEffectiveAtk(state);
+  emitSound(state, hasKnife ? 'knife_swing' : 'punch_swing');
 
   let hitAny = false;
   const deadIds = new Set<string>();
@@ -611,10 +633,15 @@ export function triggerPlayerAttack(state: Game2State, targetWorldX: number, tar
 
   if (deadIds.size > 0) state.zombies = state.zombies.filter((z) => !deadIds.has(z.id));
 
+  if (hitAny) {
+    emitSound(state, 'hit_impact');
+  }
+
   if (hitAny && hasKnife && mainItem) {
     mainItem.durability = Math.max(0, (mainItem.durability ?? 1) - 1);
     if (mainItem.durability <= 0) {
       p.hotbar[p.selectedHotbarIndex] = null;
+      emitSound(state, 'weapon_break');
       addWorldFloat(state, p.x, p.y - 38, `小刀损坏!`, '#facc15');
     }
   }
@@ -839,17 +866,64 @@ export function startSleepingOnBed(state: Game2State): { ok: boolean; message?: 
   if (!p.inSafeZone || !isPlayerNearBed(state)) return { ok: false, message: '请靠近安全屋床铺后再睡觉！' };
   if (state.safeHouse.durability <= 0) return { ok: false, message: '房门已破损，请先修复房门！' };
   p.isSleeping = true;
+  p.skipNightConfirmed = false;
   p.x = state.safeHouse.bedX;
   p.y = state.safeHouse.bedY;
-  state.coopSleepingCount = 1;
+  state.coopSleepingCount = Math.max(1, state.coopSleepingCount);
+  emitSound(state, 'sleep_blanket');
   return { ok: true };
 }
 
 export function wakeUpFromBed(state: Game2State): void {
   if (!state.player.isSleeping) return;
   state.player.isSleeping = false;
+  if (state.player.skipNightConfirmed) {
+    state.player.skipNightConfirmed = false;
+    state.coopSkipReadyCount = Math.max(0, state.coopSkipReadyCount - 1);
+  }
   state.player.y = state.safeHouse.bedY + 42;
-  state.coopSleepingCount = 0;
+  state.coopSleepingCount = Math.max(0, state.coopSleepingCount - 1);
+}
+
+/**
+ * Triggered when the player finishes holding Interact (F) for 2 seconds while sleeping.
+ * - Solo (coopPartySize === 1): skips night immediately.
+ * - Co-op (coopPartySize > 1): enters waiting confirmation until all players have held F 2s;
+ *   player may short-press F at any time to wake up and cancel their confirmation.
+ */
+export function confirmSkipNightHold(state: Game2State): {
+  skipped: boolean;
+  waiting: boolean;
+  message?: string;
+} {
+  if (state.status !== 'playing') return { skipped: false, waiting: false };
+  const p = state.player;
+  if (!p.inSafeZone || !p.isSleeping) return { skipped: false, waiting: false };
+  if (state.safeHouse.durability <= 0) {
+    return { skipped: false, waiting: false, message: '房门已破损，无法跳过夜晚！' };
+  }
+  if (!isNightTime(state)) {
+    return { skipped: false, waiting: false, message: '现在是白天，夜晚睡觉时才能长按跳过黑夜' };
+  }
+
+  if (!p.skipNightConfirmed) {
+    p.skipNightConfirmed = true;
+    state.coopSkipReadyCount = Math.min(state.coopPartySize, state.coopSkipReadyCount + 1);
+  }
+
+  if (state.coopSkipReadyCount >= state.coopPartySize) {
+    const res = skipNightBySleeping(state);
+    if (res.ok) return { skipped: true, waiting: false };
+    p.skipNightConfirmed = false;
+    state.coopSkipReadyCount = Math.max(0, state.coopSkipReadyCount - 1);
+    return { skipped: false, waiting: false, message: res.message };
+  }
+
+  return {
+    skipped: false,
+    waiting: true,
+    message: `已确认跳过黑夜，等待其他玩家长按确认 (${state.coopSkipReadyCount}/${state.coopPartySize})`,
+  };
 }
 
 export function skipNightBySleeping(state: Game2State): { ok: boolean; message?: string } {
@@ -859,8 +933,8 @@ export function skipNightBySleeping(state: Game2State): { ok: boolean; message?:
   if (!p.inSafeZone || !p.isSleeping) return { ok: false, message: '请先躺在安全屋床上睡觉！' };
   if (state.safeHouse.durability <= 0) return { ok: false, message: '房门已破损，无法跳过夜晚！' };
   if (!isNightTime(state)) return { ok: false, message: '现在是白天，只有夜晚才能跳过黑夜' };
-  if (state.coopPartySize > 1 && state.coopSleepingCount < state.coopPartySize) {
-    return { ok: false, message: `多人联机需全员休息才能跳过夜晚（${state.coopSleepingCount}/${state.coopPartySize}）` };
+  if (state.coopPartySize > 1 && state.coopSkipReadyCount < state.coopPartySize) {
+    return { ok: false, message: `多人联机需全员长按跳过夜晚 (${state.coopSkipReadyCount}/${state.coopPartySize})` };
   }
 
   const cycleTotal = cfg.zombie.dayDurationSec + cfg.zombie.nightDurationSec;
@@ -910,6 +984,7 @@ export function repairSafeHouseDoor(state: Game2State): { ok: boolean; message?:
   consumeItemFromInventory(state.player, 'wood', cfg.material.repairDoorWoodCost);
   consumeItemFromInventory(state.player, 'stone', cfg.material.repairDoorStoneCost);
   sh.durability = Math.min(sh.maxDurability, sh.durability + cfg.player.repairDoorDurability);
+  emitSound(state, 'door_repair');
   addWorldFloat(state, sh.doorX, sh.doorY - 14, `房门 +${cfg.player.repairDoorDurability} 耐久`, '#4ade80');
   return { ok: true };
 }
@@ -996,6 +1071,11 @@ export function stepGame2(state: Game2State, rawDtSec: number, input: InputState
     p.y = moved.y;
     p.isMoving = true;
     p.walkPhase += dt * (p.agility * 1.15);
+    const stepCycle = Math.floor(p.walkPhase / Math.PI);
+    if (stepCycle !== p.lastStepCycle) {
+      p.lastStepCycle = stepCycle;
+      emitSound(state, p.inSafeZone ? 'footstep_wood' : 'footstep_grass');
+    }
   } else {
     p.isMoving = false;
   }
@@ -1025,6 +1105,7 @@ export function stepGame2(state: Game2State, rawDtSec: number, input: InputState
     while (state.safeHouse.drainAccumSec >= secPerDur && state.safeHouse.durability > 0) {
       state.safeHouse.drainAccumSec -= secPerDur;
       state.safeHouse.durability = Math.max(0, state.safeHouse.durability - 1);
+      emitSound(state, 'door_damage');
       addWorldFloat(state, state.safeHouse.doorX, state.safeHouse.doorY - 8, `房门耐久 -1`, '#fb923c');
     }
   }
@@ -1069,6 +1150,9 @@ export function stepGame2(state: Game2State, rawDtSec: number, input: InputState
   }
 
   const aggroPx = cfg.zombie.dayAggroTiles * (night ? cfg.zombie.nightAggroMult : 1) * state.tileSize;
+  const playerProtectedInSafeHouse = p.inSafeZone && state.safeHouse.durability > 0;
+  let nearestZombieDistPx = Infinity;
+
   for (const z of state.zombies) {
     if (z.hitFlashSec > 0) z.hitFlashSec = Math.max(0, z.hitFlashSec - dt);
     if (z.attackCooldownSec > 0) z.attackCooldownSec = Math.max(0, z.attackCooldownSec - dt);
@@ -1085,25 +1169,26 @@ export function stepGame2(state: Game2State, rawDtSec: number, input: InputState
     const dx = p.x - z.x;
     const dy = p.y - z.y;
     const dist = Math.hypot(dx, dy);
+    if (dist < nearestZombieDistPx) nearestZombieDistPx = dist;
     const speedPx = z.agility * state.tileSize * 0.36;
-    const canTargetPlayer = !(p.inSafeZone && state.safeHouse.durability > 0);
-    z.aggroed = dist <= aggroPx;
+
+    // Entering Safe House immediately drops zombie aggro so zombies wander randomly instead of camping the door!
+    const wasAggro = z.aggroed;
+    z.aggroed = !playerProtectedInSafeHouse && dist <= aggroPx;
+    if (!wasAggro && z.aggroed && state.growlCooldownSec <= 1.5) {
+      state.growlCooldownSec = 4.5 + Math.random() * 3.5;
+      emitSound(state, 'zombie_growl');
+    }
 
     if (z.aggroed) {
-      const goalX = canTargetPlayer ? p.x : state.safeHouse.doorX;
-      const goalY = canTargetPlayer ? p.y : state.safeHouse.doorY + 30;
-      const gdx = goalX - z.x;
-      const gdy = goalY - z.y;
-      const gdist = Math.hypot(gdx, gdy);
-      z.facingAngle = Math.atan2(gdy, gdx);
-      if (gdist > (canTargetPlayer ? 24 : 36)) {
-        const m = moveWithSlide(state, z.x, z.y, (gdx / gdist) * speedPx * dt, (gdy / gdist) * speedPx * dt, ZOMBIE_RADIUS, true);
+      z.facingAngle = Math.atan2(dy, dx);
+      if (dist > 24) {
+        const m = moveWithSlide(state, z.x, z.y, (dx / dist) * speedPx * dt, (dy / dist) * speedPx * dt, ZOMBIE_RADIUS, true);
         z.x = m.x;
         z.y = m.y;
         z.walkPhase += dt * (z.agility * 1.25);
       }
       if (
-        canTargetPlayer &&
         dist <= PLAYER_RADIUS + ZOMBIE_RADIUS + 8 &&
         z.attackCooldownSec <= 0 &&
         hasClearLineOfSight(state, z.x, z.y, p.x, p.y)
@@ -1132,6 +1217,13 @@ export function stepGame2(state: Game2State, rawDtSec: number, input: InputState
       z.y = m.y;
       z.walkPhase += dt * 2.8;
     }
+  }
+
+  // Periodic ambient zombie growl when zombies lurk within 11 tiles
+  state.growlCooldownSec = Math.max(0, state.growlCooldownSec - dt);
+  if (state.growlCooldownSec <= 0 && nearestZombieDistPx <= 11 * state.tileSize) {
+    state.growlCooldownSec = 5.5 + Math.random() * 4.5;
+    emitSound(state, 'zombie_growl');
   }
 
   for (const f of state.floats) {

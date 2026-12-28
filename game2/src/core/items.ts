@@ -1,8 +1,8 @@
 import { getGame2Config } from './config';
 import type { GearRarity, ItemCategory, ItemId, ItemStack, PlayerEntity } from './types';
 
-export const HOTBAR_SIZE = 10;
-export const BACKPACK_SIZE = 20; // 5 x 4
+export const HOTBAR_SIZE = 9;  // 1-9 + 1 offHand = 10 quick slots total
+export const BACKPACK_SIZE = 20; // 10 x 2
 export const CRAFT_GRID_SIZE = 4; // 2 x 2
 
 export const RARITY_META: Record<GearRarity, { name: string; color: string; bg: string }> = {

@@ -1,9 +1,12 @@
+import { soundEngine } from '../audio/soundEngine';
 import { getGame2Config, isGame2TunerConnected, startGame2TunerBridge } from '../core/config';
 import {
   applyGame2LiveCheat,
   canRepairDoorMaterials,
   claimCraftOutput,
+  confirmSkipNightHold,
   createNewGame2State,
+  drainPendingSounds,
   formatCycleClock,
   getPlayerEffectiveAtk,
   getPlayerEffectiveDef,
@@ -15,7 +18,6 @@ import {
   repairSafeHouseDoor,
   returnCraftGridToInventory,
   selectHotbarSlot,
-  skipNightBySleeping,
   startSleepingOnBed,
   stepGame2,
   swapMainAndOffHand,
@@ -27,9 +29,22 @@ import {
 } from '../core/engine';
 import { evaluateCraftGrid, getActiveMainHandItem, ITEM_META } from '../core/items';
 import type { Game2State, ItemStack } from '../core/types';
-import { game2SaveStore } from '../save/SaveStore';
+import {
+  formatKeyCodeLabel,
+  game2SaveStore,
+  type Game2Keybindings,
+  type Game2Settings,
+} from '../save/SaveStore';
 import { computeCamera, renderGame2Canvas } from './canvasRenderer';
 import { ITEM_SVG, renderSurvivorPaperDollSvg } from './sprites';
+
+type ScreenMode = 'menu' | 'playing';
+type SubModal = 'none' | 'settings' | 'guide' | 'confirm_reset';
+type RebindTarget =
+  | { kind: 'action'; field: Exclude<keyof Game2Keybindings, 'hotbar'>; label: string }
+  | { kind: 'hotbar'; index: number; label: string };
+
+const HOLD_SKIP_NIGHT_SEC = 2.0;
 
 function parseSlotDataset(el: HTMLElement): SlotAddress | null {
   const loc = el.dataset.slotLoc;
@@ -48,6 +63,7 @@ function slotKey(addr: SlotAddress): string {
 export class DoomsdayApp {
   private root: HTMLElement;
   private state: Game2State;
+  private settings: Game2Settings;
   private input: InputState = { up: false, down: false, left: false, right: false };
   private canvas: HTMLCanvasElement | null = null;
   private ctx: CanvasRenderingContext2D | null = null;
@@ -57,20 +73,38 @@ export class DoomsdayApp {
   private lastHudSyncMs = 0;
   private lastSaveMs = 0;
 
+  private screenMode: ScreenMode = 'menu';
+  private paused = false;
   private bagOpen = false;
+  private subModal: SubModal = 'none';
+  private rebinding: RebindTarget | null = null;
+
   private dragSource: SlotAddress | null = null;
   private lastWorldOverlayKey = '';
   private toastText = '';
   private toastTimer: number | null = null;
 
+  // Hold-F (2.0s) state for skipping night while sleeping
+  private interactHeld = false;
+  private interactHoldSec = 0;
+  private interactHoldTriggered = false;
+
   constructor(root: HTMLElement) {
     this.root = root;
+    this.settings = game2SaveStore.loadSettings();
+    soundEngine.setVolumes(
+      this.settings.sfxVolume,
+      this.settings.bgmVolume,
+      this.settings.sfxMuted,
+      this.settings.bgmMuted
+    );
+
     const saved = game2SaveStore.loadSolo();
     this.state = saved.activeRun ?? createNewGame2State();
 
     this.mountViewport();
     this.bindInputs();
-    this.syncHud();
+    this.syncAllUi();
 
     startGame2TunerBridge(
       (cfg) => {
@@ -97,13 +131,17 @@ export class DoomsdayApp {
     requestAnimationFrame((ts) => this.loop(ts));
   }
 
+  private unlockAudio(): void {
+    soundEngine.unlock();
+  }
+
   private showToast(text: string): void {
     this.toastText = text;
     if (this.toastTimer) window.clearTimeout(this.toastTimer);
     this.toastTimer = window.setTimeout(() => {
       this.toastText = '';
       this.syncHud();
-    }, 2400);
+    }, 2600);
     this.syncHud();
   }
 
@@ -115,6 +153,94 @@ export class DoomsdayApp {
       updatedAt: new Date().toLocaleString(),
       activeRun: this.state.status === 'playing' ? this.state : null,
     });
+  }
+
+  private isGameplayActive(): boolean {
+    return (
+      this.screenMode === 'playing' &&
+      !this.paused &&
+      !this.bagOpen &&
+      this.subModal === 'none' &&
+      this.state.status === 'playing'
+    );
+  }
+
+  private clearMovementInput(): void {
+    this.input = { up: false, down: false, left: false, right: false };
+    this.interactHeld = false;
+    this.interactHoldSec = 0;
+    this.interactHoldTriggered = false;
+  }
+
+  private startFreshGame(): void {
+    this.unlockAudio();
+    game2SaveStore.clearSoloRun();
+    this.state = createNewGame2State();
+    this.screenMode = 'playing';
+    this.paused = false;
+    this.bagOpen = false;
+    this.subModal = 'none';
+    this.rebinding = null;
+    this.clearMovementInput();
+    this.persist();
+    this.syncAllUi();
+  }
+
+  private continueGame(): void {
+    this.unlockAudio();
+    const saved = game2SaveStore.loadSolo();
+    if (saved.activeRun) {
+      this.state = saved.activeRun;
+    }
+    this.screenMode = 'playing';
+    this.paused = false;
+    this.bagOpen = false;
+    this.subModal = 'none';
+    this.rebinding = null;
+    this.clearMovementInput();
+    this.syncAllUi();
+  }
+
+  private requestReset(origin: 'menu' | 'ingame'): void {
+    this.unlockAudio();
+    const hasSave = game2SaveStore.loadSolo().activeRun !== null;
+    if (origin === 'menu' && !hasSave) {
+      this.startFreshGame();
+      return;
+    }
+    this.subModal = 'confirm_reset';
+    this.clearMovementInput();
+    this.syncModal();
+  }
+
+  private togglePause(): void {
+    if (this.screenMode !== 'playing' || this.state.status !== 'playing') return;
+    this.paused = !this.paused;
+    if (this.paused) {
+      this.clearMovementInput();
+    } else {
+      this.subModal = 'none';
+      this.rebinding = null;
+    }
+    this.syncAllUi();
+  }
+
+  private toggleBackpack(): void {
+    if (this.screenMode !== 'playing' || this.paused || this.subModal !== 'none' || this.state.status !== 'playing') {
+      return;
+    }
+    this.unlockAudio();
+    this.bagOpen = !this.bagOpen;
+    if (this.bagOpen) {
+      soundEngine.play('bag_open');
+      this.clearMovementInput();
+    } else {
+      soundEngine.play('bag_close');
+      returnCraftGridToInventory(this.state);
+      this.dragSource = null;
+    }
+    this.syncModal();
+    this.syncHud();
   }
 
   private mountViewport(): void {
@@ -132,6 +258,8 @@ export class DoomsdayApp {
     this.canvas = this.root.querySelector<HTMLCanvasElement>('#game2Canvas');
     this.ctx = this.canvas?.getContext('2d') ?? null;
 
+    this.root.addEventListener('pointerdown', () => this.unlockAudio(), { passive: true });
+
     this.canvas?.addEventListener('mousemove', (e) => {
       this.mouseClientX = e.clientX;
       this.mouseClientY = e.clientY;
@@ -139,10 +267,12 @@ export class DoomsdayApp {
     });
 
     this.canvas?.addEventListener('mousedown', (e) => {
-      if (this.bagOpen || this.state.status !== 'playing') return;
+      this.unlockAudio();
+      if (!this.isGameplayActive()) return;
       if (e.button === 0) {
         const w = this.screenToWorld(e.clientX, e.clientY);
         triggerPlayerAttack(this.state, w.x, w.y);
+        this.flushPendingSounds();
         this.syncHud();
       } else if (e.button === 2) {
         const res = useConsumableAtSlot(this.state, {
@@ -161,9 +291,9 @@ export class DoomsdayApp {
     this.canvas?.addEventListener(
       'wheel',
       (e) => {
-        if (this.bagOpen) return;
+        if (!this.isGameplayActive()) return;
         const delta = e.deltaY > 0 ? 1 : -1;
-        const next = (this.state.player.selectedHotbarIndex + delta + 10) % 10;
+        const next = (this.state.player.selectedHotbarIndex + delta + 9) % 9;
         selectHotbarSlot(this.state, next);
         this.syncHud();
       },
@@ -179,42 +309,127 @@ export class DoomsdayApp {
   }
 
   private updateFacingFromMouse(): void {
-    if (!this.canvas || this.bagOpen || this.state.status !== 'playing' || this.state.player.isSleeping) return;
+    if (!this.canvas || !this.isGameplayActive() || this.state.player.isSleeping) return;
     const w = this.screenToWorld(this.mouseClientX, this.mouseClientY);
     this.state.player.facingAngle = Math.atan2(w.y - this.state.player.y, w.x - this.state.player.x);
   }
 
-  private toggleBackpack(): void {
-    if (this.state.status !== 'playing') return;
-    this.bagOpen = !this.bagOpen;
-    if (!this.bagOpen) {
-      returnCraftGridToInventory(this.state);
-      this.dragSource = null;
-    } else {
-      this.input = { up: false, down: false, left: false, right: false };
+  private handleInteractKeyDown(): void {
+    if (!this.isGameplayActive()) return;
+    const s = this.state;
+    const p = s.player;
+
+    if (p.isSleeping) {
+      // Begin tracking hold-to-skip-night (2.0s); short release wakes up!
+      if (!this.interactHeld) {
+        this.interactHeld = true;
+        this.interactHoldSec = 0;
+        this.interactHoldTriggered = false;
+      }
+      return;
     }
-    this.syncModal();
-    this.syncHud();
+
+    // Priority 1: Near Bed -> immediately sleep
+    if (isPlayerNearBed(s) && s.safeHouse.durability > 0) {
+      const res = startSleepingOnBed(s);
+      if (res.message) this.showToast(res.message);
+      this.flushPendingSounds();
+      this.syncHud();
+      return;
+    }
+
+    // Priority 2: Near Damaged Door -> repair if materials sufficient
+    if (isPlayerNearDoor(s) && s.safeHouse.durability < s.safeHouse.maxDurability) {
+      if (canRepairDoorMaterials(s)) {
+        repairSafeHouseDoor(s);
+        this.flushPendingSounds();
+        this.persist();
+        this.syncHud();
+      } else {
+        this.showToast('材料不足，需要 10 木材 + 10 石头修复房门');
+      }
+    }
+  }
+
+  private handleInteractKeyUp(): void {
+    if (!this.interactHeld) return;
+    const wasTriggered = this.interactHoldTriggered;
+    this.interactHeld = false;
+    this.interactHoldSec = 0;
+    this.interactHoldTriggered = false;
+
+    if (!wasTriggered && this.isGameplayActive() && this.state.player.isSleeping) {
+      wakeUpFromBed(this.state);
+      this.syncHud();
+    }
+  }
+
+  private applyRebindCode(code: string): void {
+    if (!this.rebinding) return;
+    if (code === 'Unidentified' || !code) return;
+    const target = this.rebinding;
+    this.rebinding = null;
+
+    if (target.kind === 'action') {
+      this.settings.keys[target.field] = code;
+    } else {
+      this.settings.keys.hotbar[target.index] = code;
+    }
+    game2SaveStore.saveSettings(this.settings);
+    this.showToast(`⌨️ 已将「${target.label}」设为 ${formatKeyCodeLabel(code)}`);
+    this.syncAllUi();
   }
 
   private bindInputs(): void {
     window.addEventListener('keydown', (e) => {
+      this.unlockAudio();
+
+      // Rebinding mode captures the very next physical key press!
+      if (this.rebinding) {
+        e.preventDefault();
+        e.stopPropagation();
+        this.applyRebindCode(e.code);
+        return;
+      }
+
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
       const code = e.code;
-      const k = e.key.toLowerCase();
+      const keys = this.settings.keys;
 
-      // Use physical key `e.code` first so Windows Chinese IME never blocks E / F / WASD / 1-9!
-      if (code === 'KeyE' || k === 'e') {
+      // Sub-modal Escape shortcut
+      if (this.subModal !== 'none') {
+        if (code === 'Escape' || code === keys.pause) {
+          e.preventDefault();
+          this.subModal = 'none';
+          this.syncModal();
+        }
+        return;
+      }
+
+      if (this.screenMode !== 'playing') return;
+
+      // Pause key (default Escape)
+      if (code === keys.pause || code === 'Escape') {
+        e.preventDefault();
+        if (this.bagOpen) {
+          this.toggleBackpack();
+        } else {
+          this.togglePause();
+        }
+        return;
+      }
+
+      if (this.paused || this.state.status !== 'playing') return;
+
+      // Backpack toggle (default KeyE)
+      if (code === keys.openBag) {
         e.preventDefault();
         this.toggleBackpack();
         return;
       }
-      if ((code === 'Escape' || k === 'escape') && this.bagOpen) {
-        e.preventDefault();
-        this.toggleBackpack();
-        return;
-      }
-      if (code === 'KeyF' || k === 'f') {
+
+      // Swap Main-Hand & Off-Hand (default KeyR)
+      if (code === keys.swapHand) {
         e.preventDefault();
         swapMainAndOffHand(this.state);
         this.persist();
@@ -223,58 +438,88 @@ export class DoomsdayApp {
         return;
       }
 
-      // Hotbar keys 1-9 and 0 (slot 10)
-      if (/^Digit[1-9]$/.test(code)) {
-        selectHotbarSlot(this.state, Number(code.slice(5)) - 1);
-        this.syncHud();
-        if (this.bagOpen) this.syncModal();
-        return;
-      }
-      if (code === 'Digit0') {
-        selectHotbarSlot(this.state, 9);
-        this.syncHud();
-        if (this.bagOpen) this.syncModal();
-        return;
-      }
-      if (k >= '1' && k <= '9') {
-        selectHotbarSlot(this.state, Number(k) - 1);
-        this.syncHud();
-        if (this.bagOpen) this.syncModal();
-        return;
-      }
-      if (k === '0') {
-        selectHotbarSlot(this.state, 9);
+      // Hotbar keys 1..9
+      const hbIdx = keys.hotbar.indexOf(code);
+      if (hbIdx >= 0) {
+        selectHotbarSlot(this.state, hbIdx);
         this.syncHud();
         if (this.bagOpen) this.syncModal();
         return;
       }
 
       if (this.bagOpen) return;
-      if (code === 'KeyW' || code === 'ArrowUp' || k === 'w' || k === 'arrowup') this.input.up = true;
-      if (code === 'KeyS' || code === 'ArrowDown' || k === 's' || k === 'arrowdown') this.input.down = true;
-      if (code === 'KeyA' || code === 'ArrowLeft' || k === 'a' || k === 'arrowleft') this.input.left = true;
-      if (code === 'KeyD' || code === 'ArrowRight' || k === 'd' || k === 'arrowright') this.input.right = true;
+
+      // Interact key (default KeyF): sleep / wake / hold 2s skip night / door repair
+      if (code === keys.interact) {
+        e.preventDefault();
+        if (!e.repeat) {
+          this.handleInteractKeyDown();
+        }
+        return;
+      }
+
+      // Movement (custom keys + arrow key convenience)
+      if (code === keys.moveUp || code === 'ArrowUp') this.input.up = true;
+      if (code === keys.moveDown || code === 'ArrowDown') this.input.down = true;
+      if (code === keys.moveLeft || code === 'ArrowLeft') this.input.left = true;
+      if (code === keys.moveRight || code === 'ArrowRight') this.input.right = true;
     });
 
     window.addEventListener('keyup', (e) => {
       const code = e.code;
-      const k = e.key.toLowerCase();
-      if (code === 'KeyW' || code === 'ArrowUp' || k === 'w' || k === 'arrowup') this.input.up = false;
-      if (code === 'KeyS' || code === 'ArrowDown' || k === 's' || k === 'arrowdown') this.input.down = false;
-      if (code === 'KeyA' || code === 'ArrowLeft' || k === 'a' || k === 'arrowleft') this.input.left = false;
-      if (code === 'KeyD' || code === 'ArrowRight' || k === 'd' || k === 'arrowright') this.input.right = false;
+      const keys = this.settings.keys;
+      if (code === keys.interact) {
+        this.handleInteractKeyUp();
+      }
+      if (code === keys.moveUp || code === 'ArrowUp') this.input.up = false;
+      if (code === keys.moveDown || code === 'ArrowDown') this.input.down = false;
+      if (code === keys.moveLeft || code === 'ArrowLeft') this.input.left = false;
+      if (code === keys.moveRight || code === 'ArrowRight') this.input.right = false;
     });
 
     window.addEventListener('blur', () => {
-      this.input = { up: false, down: false, left: false, right: false };
+      this.clearMovementInput();
     });
   }
 
+  private flushPendingSounds(): void {
+    const events = drainPendingSounds(this.state);
+    for (const ev of events) {
+      soundEngine.play(ev);
+    }
+  }
+
   private loop(nowMs: number): void {
-    const dt = (nowMs - this.lastFrameMs) / 1000;
+    const dt = Math.min(0.1, Math.max(0, (nowMs - this.lastFrameMs) / 1000));
     this.lastFrameMs = nowMs;
 
-    stepGame2(this.state, dt, this.bagOpen ? { up: false, down: false, left: false, right: false } : this.input);
+    soundEngine.setNightMode(isNightTime(this.state));
+
+    if (this.screenMode === 'playing' && !this.paused && this.subModal === 'none') {
+      stepGame2(
+        this.state,
+        dt,
+        this.bagOpen ? { up: false, down: false, left: false, right: false } : this.input
+      );
+      this.flushPendingSounds();
+
+      // Update Hold-F (2.0s) skip night timer while sleeping
+      if (this.interactHeld && this.state.player.isSleeping && !this.interactHoldTriggered) {
+        this.interactHoldSec += dt;
+        if (this.interactHoldSec >= HOLD_SKIP_NIGHT_SEC) {
+          this.interactHoldTriggered = true;
+          const res = confirmSkipNightHold(this.state);
+          if (res.message) this.showToast(res.message);
+          this.flushPendingSounds();
+          this.persist();
+          this.syncHud();
+        }
+      } else if (!this.state.player.isSleeping && this.interactHeld) {
+        this.interactHeld = false;
+        this.interactHoldSec = 0;
+        this.interactHoldTriggered = false;
+      }
+    }
 
     let camX = 0;
     let camY = 0;
@@ -295,11 +540,13 @@ export class DoomsdayApp {
 
     if (nowMs - this.lastHudSyncMs >= 140) {
       this.lastHudSyncMs = nowMs;
-      this.syncHud();
-      if (this.state.status === 'dead') this.syncModal();
+      if (this.screenMode === 'playing') {
+        this.syncHud();
+        if (this.state.status === 'dead') this.syncModal();
+      }
     }
 
-    if (nowMs - this.lastSaveMs >= 3000) {
+    if (this.screenMode === 'playing' && !this.paused && nowMs - this.lastSaveMs >= 3000) {
       this.lastSaveMs = nowMs;
       this.persist();
     }
@@ -308,12 +555,14 @@ export class DoomsdayApp {
   }
 
   /**
-   * Positions the world-space Bed (Sleep / Wake + Skip Night) and Door (Repair) buttons directly over the objects!
+   * Minimalist world-space interaction prompt:
+   * - Near Bed (or Sleeping): shows ONLY the dynamic Interact keycap badge ("F") + 2s hold progress bar while holding!
+   * - Near Damaged Door: shows Interact keycap badge ("F") + repair material cost (clickable or press F).
    */
   private syncWorldInteractOverlay(camX: number, camY: number): void {
     const overlay = this.root.querySelector<HTMLElement>('#g2WorldOverlay');
     if (!overlay) return;
-    if (this.bagOpen || this.state.status !== 'playing') {
+    if (!this.isGameplayActive()) {
       if (this.lastWorldOverlayKey !== 'hidden') {
         overlay.innerHTML = '';
         this.lastWorldOverlayKey = 'hidden';
@@ -324,72 +573,56 @@ export class DoomsdayApp {
     const s = this.state;
     const sh = s.safeHouse;
     const cfg = getGame2Config();
+    const interactLabel = formatKeyCodeLabel(this.settings.keys.interact);
     const nearBed = isPlayerNearBed(s);
     const sleeping = s.player.isSleeping;
-    const night = isNightTime(s);
     const showBed = sleeping || (nearBed && sh.durability > 0);
-    const showDoor = isPlayerNearDoor(s) && sh.durability < sh.maxDurability;
+    const showDoor = !sleeping && isPlayerNearDoor(s) && sh.durability < sh.maxDurability;
     const canRepair = showDoor && canRepairDoorMaterials(s);
+    const waitingCoop = sleeping && s.player.skipNightConfirmed && s.coopPartySize > 1;
+    const holdPct =
+      sleeping && this.interactHeld && !this.interactHoldTriggered
+        ? Math.min(100, Math.round((this.interactHoldSec / HOLD_SKIP_NIGHT_SEC) * 100))
+        : 0;
 
     const bedScreenX = Math.round(sh.bedX - camX);
     const bedScreenY = Math.round(sh.bedY - camY);
     const doorScreenX = Math.round(sh.doorX - camX);
     const doorScreenY = Math.round(sh.doorY - camY + 6);
 
-    const structKey = `${showBed}|${sleeping}|${night}|${showDoor}|${canRepair}`;
+    const structKey = `${showBed}|${sleeping}|${waitingCoop}|${s.coopSkipReadyCount}/${s.coopPartySize}|${showDoor}|${canRepair}|${interactLabel}`;
     if (structKey !== this.lastWorldOverlayKey) {
       this.lastWorldOverlayKey = structKey;
       let html = '';
       if (showBed) {
-        if (sleeping) {
-          html += `
-            <div class="g2-world-anchor" id="g2BedAnchor" style="left:${bedScreenX}px;top:${bedScreenY}px">
-              <button id="g2WakeBtn" class="g2-world-btn wake-btn">☀️ 起床</button>
-              <button id="g2SkipNightWorldBtn" class="g2-world-btn night-btn ${night ? '' : 'dimmed'}">⏭️ 跳过夜晚</button>
+        html += `
+          <div class="g2-world-anchor g2-bed-prompt" id="g2BedAnchor" style="left:${bedScreenX}px;top:${bedScreenY}px">
+            <div class="g2-keycap-badge ${sleeping ? 'sleeping' : ''}" id="g2BedKeyBadge">
+              <span>${interactLabel}</span>
             </div>
-          `;
-        } else {
-          html += `
-            <div class="g2-world-anchor" id="g2BedAnchor" style="left:${bedScreenX}px;top:${bedScreenY}px">
-              <button id="g2SleepWorldBtn" class="g2-world-btn">🛏️ 睡觉</button>
+            <div class="g2-hold-track" id="g2HoldTrack" style="display:${holdPct > 0 ? 'block' : 'none'}">
+              <div class="g2-hold-fill" id="g2HoldFill" style="width:${holdPct}%"></div>
             </div>
-          `;
-        }
+            ${waitingCoop ? `<div class="g2-coop-wait">⏳ ${s.coopSkipReadyCount}/${s.coopPartySize}</div>` : ''}
+          </div>
+        `;
       }
       if (showDoor) {
         html += `
           <div class="g2-world-anchor" id="g2DoorAnchor" style="left:${doorScreenX}px;top:${doorScreenY}px">
             <button id="g2RepairWorldBtn" class="g2-world-btn ${canRepair ? '' : 'dimmed'}">
-              🔨 修复 (${cfg.material.repairDoorWoodCost}木 ${cfg.material.repairDoorStoneCost}石)
+              [${interactLabel}] 🔨 ${cfg.material.repairDoorWoodCost}木 ${cfg.material.repairDoorStoneCost}石
             </button>
           </div>
         `;
       }
       overlay.innerHTML = html;
 
-      overlay.querySelector('#g2SleepWorldBtn')?.addEventListener('click', (e) => {
-        e.stopPropagation();
-        const res = startSleepingOnBed(this.state);
-        if (res.message) this.showToast(res.message);
-        this.syncHud();
-      });
-      overlay.querySelector('#g2WakeBtn')?.addEventListener('click', (e) => {
-        e.stopPropagation();
-        wakeUpFromBed(this.state);
-        this.syncHud();
-      });
-      overlay.querySelector('#g2SkipNightWorldBtn')?.addEventListener('click', (e) => {
-        e.stopPropagation();
-        if (!isNightTime(this.state)) return;
-        const res = skipNightBySleeping(this.state);
-        if (res.message) this.showToast(res.message);
-        this.persist();
-        this.syncHud();
-      });
       overlay.querySelector('#g2RepairWorldBtn')?.addEventListener('click', (e) => {
         e.stopPropagation();
         if (!canRepairDoorMaterials(this.state)) return;
         repairSafeHouseDoor(this.state);
+        this.flushPendingSounds();
         this.persist();
         this.syncHud();
       });
@@ -398,6 +631,12 @@ export class DoomsdayApp {
       if (bedAnchor) {
         bedAnchor.style.left = `${bedScreenX}px`;
         bedAnchor.style.top = `${bedScreenY}px`;
+      }
+      const holdTrack = overlay.querySelector<HTMLElement>('#g2HoldTrack');
+      const holdFill = overlay.querySelector<HTMLElement>('#g2HoldFill');
+      if (holdTrack && holdFill) {
+        holdTrack.style.display = holdPct > 0 ? 'block' : 'none';
+        holdFill.style.width = `${holdPct}%`;
       }
       const doorAnchor = overlay.querySelector<HTMLElement>('#g2DoorAnchor');
       if (doorAnchor) {
@@ -440,7 +679,26 @@ export class DoomsdayApp {
     `;
   }
 
+  private syncAllUi(): void {
+    this.syncHud();
+    this.syncModal();
+  }
+
   private syncHud(): void {
+    const topbar = this.root.querySelector<HTMLElement>('#g2Topbar');
+    const bottomHud = this.root.querySelector<HTMLElement>('#g2BottomHud');
+    const toastSlot = this.root.querySelector<HTMLElement>('#g2ToastSlot');
+
+    if (toastSlot) {
+      toastSlot.innerHTML = this.toastText ? `<div class="g2-toast">${this.toastText}</div>` : '';
+    }
+
+    if (this.screenMode !== 'playing') {
+      if (topbar) topbar.innerHTML = '';
+      if (bottomHud) bottomHud.innerHTML = '';
+      return;
+    }
+
     const s = this.state;
     const p = s.player;
     const clk = formatCycleClock(s);
@@ -448,9 +706,11 @@ export class DoomsdayApp {
     const effAtk = getPlayerEffectiveAtk(s);
     const effDef = getPlayerEffectiveDef(s);
     const pct = (v: number, m: number) => Math.max(0, Math.min(100, (v / Math.max(1, m)) * 100));
+    const bagKeyLbl = formatKeyCodeLabel(this.settings.keys.openBag);
+    const pauseKeyLbl = formatKeyCodeLabel(this.settings.keys.pause);
+    const swapKeyLbl = formatKeyCodeLabel(this.settings.keys.swapHand);
 
-    // 1. Floating Topbar
-    const topbar = this.root.querySelector('#g2Topbar');
+    // 1. Floating Topbar (Pause button right next to Backpack!)
     if (topbar) {
       topbar.innerHTML = `
         <div class="g2-top-group">
@@ -463,34 +723,22 @@ export class DoomsdayApp {
           ${isGame2TunerConnected() ? `<span class="g2-chip tuner">🔧 修改器已连</span>` : ''}
         </div>
         <div class="g2-top-group">
-          <button id="g2BagBtn" class="g2-btn">🎒 背包 (E)</button>
+          <button id="g2BagBtn" class="g2-btn">🎒 背包 (${bagKeyLbl})</button>
+          <button id="g2PauseBtn" class="g2-btn">⏸️ 暂停 (${pauseKeyLbl})</button>
           <button id="g2SaveBtn" class="g2-btn">💾 存档</button>
           <button id="g2ResetBtn" class="g2-btn">🔄 重开</button>
         </div>
       `;
       topbar.querySelector('#g2BagBtn')?.addEventListener('click', () => this.toggleBackpack());
+      topbar.querySelector('#g2PauseBtn')?.addEventListener('click', () => this.togglePause());
       topbar.querySelector('#g2SaveBtn')?.addEventListener('click', () => {
         this.persist();
         this.showToast('💾 存档已保存');
       });
-      topbar.querySelector('#g2ResetBtn')?.addEventListener('click', () => {
-        game2SaveStore.clearSoloRun();
-        this.state = createNewGame2State();
-        this.bagOpen = false;
-        this.persist();
-        this.syncModal();
-        this.syncHud();
-      });
+      topbar.querySelector('#g2ResetBtn')?.addEventListener('click', () => this.requestReset('ingame'));
     }
 
-    // 2. Toast
-    const toastSlot = this.root.querySelector('#g2ToastSlot');
-    if (toastSlot) {
-      toastSlot.innerHTML = this.toastText ? `<div class="g2-toast">${this.toastText}</div>` : '';
-    }
-
-    // 3. Immersive Bottom HUD (EXACT requested layout!)
-    const bottomHud = this.root.querySelector('#g2BottomHud');
+    // 2. Immersive Bottom HUD (1-9 hotbar + R off-hand = 10 quick slots!)
     if (bottomHud) {
       const mainItem = getActiveMainHandItem(p);
       const offItem = p.equipment.offHand;
@@ -501,7 +749,7 @@ export class DoomsdayApp {
       const hotbarHtml = p.hotbar
         .map((st, idx) =>
           this.renderSlotHtml({ loc: 'hotbar', index: idx }, st, {
-            keyLabel: idx === 9 ? '0' : String(idx + 1),
+            keyLabel: formatKeyCodeLabel(this.settings.keys.hotbar[idx]),
             selected: idx === p.selectedHotbarIndex,
           })
         )
@@ -539,8 +787,8 @@ export class DoomsdayApp {
           </div>
 
           <div class="g2-hotbar-row">
-            <div class="g2-offhand-wrap" title="副手槽（按 F 与当前主手快速切换）">
-              ${this.renderSlotHtml({ loc: 'offHand' }, offItem, { keyLabel: 'F' })}
+            <div class="g2-offhand-wrap" title="副手槽（按 ${swapKeyLbl} 与当前主手快速切换）">
+              ${this.renderSlotHtml({ loc: 'offHand' }, offItem, { keyLabel: swapKeyLbl })}
             </div>
             <div class="g2-hotbar-strip">${hotbarHtml}</div>
           </div>
@@ -553,7 +801,6 @@ export class DoomsdayApp {
         </div>
       `;
 
-      // Clicking a hotbar slot switches to it; right-clicking consumes food/water/medicine!
       bottomHud.querySelectorAll<HTMLButtonElement>('[data-slot-loc="hotbar"]').forEach((btn) => {
         btn.addEventListener('click', () => {
           selectHotbarSlot(this.state, Number(btn.dataset.slotIdx));
@@ -577,10 +824,259 @@ export class DoomsdayApp {
     }
   }
 
+  private renderSettingsModalHtml(): string {
+    const s = this.settings;
+    const actionRows: Array<{ field: Exclude<keyof Game2Keybindings, 'hotbar'>; label: string }> = [
+      { field: 'moveUp', label: '向上移动' },
+      { field: 'moveDown', label: '向下移动' },
+      { field: 'moveLeft', label: '向左移动' },
+      { field: 'moveRight', label: '向右移动' },
+      { field: 'interact', label: '互动 / 睡觉 / 修门' },
+      { field: 'swapHand', label: '切换主副手' },
+      { field: 'openBag', label: '打开背包' },
+      { field: 'pause', label: '暂停游戏' },
+    ];
+
+    const actionHtml = actionRows
+      .map((row) => {
+        const active = this.rebinding?.kind === 'action' && this.rebinding.field === row.field;
+        return `
+          <div class="g2-key-row">
+            <span>${row.label}</span>
+            <button class="g2-key-btn ${active ? 'listening' : ''}" data-rebind-action="${row.field}" data-rebind-label="${row.label}">
+              ${active ? '请按键...' : formatKeyCodeLabel(s.keys[row.field])}
+            </button>
+          </div>
+        `;
+      })
+      .join('');
+
+    const hotbarHtml = s.keys.hotbar
+      .map((code, idx) => {
+        const active = this.rebinding?.kind === 'hotbar' && this.rebinding.index === idx;
+        return `
+          <div class="g2-key-row compact">
+            <span>快捷栏 ${idx + 1}</span>
+            <button class="g2-key-btn ${active ? 'listening' : ''}" data-rebind-hotbar="${idx}" data-rebind-label="快捷栏 ${idx + 1}">
+              ${active ? '请按键...' : formatKeyCodeLabel(code)}
+            </button>
+          </div>
+        `;
+      })
+      .join('');
+
+    return `
+      <div class="mc-backdrop" id="g2SettingsBackdrop">
+        <div class="g2-panel-modal">
+          <div class="mc-win-head">
+            <div>
+              <div class="mc-win-title">⚙️ 游戏设置</div>
+              <div class="mc-win-sub">音量范围 1–100（默认 20） · 点击任意按键框即可自定义快捷键</div>
+            </div>
+            <button id="g2CloseSubModal" class="g2-btn">返回</button>
+          </div>
+
+          <div class="g2-settings-section">
+            <div class="g2-sec-title">🔊 音频设置</div>
+            <div class="g2-vol-row">
+              <label for="g2SfxSlider">游戏音效 (SFX)</label>
+              <input id="g2SfxSlider" type="range" min="1" max="100" value="${s.sfxVolume}" />
+              <span class="g2-vol-val" id="g2SfxVal">${s.sfxMuted ? '静音' : `${s.sfxVolume}`}</span>
+              <button id="g2SfxMuteBtn" class="g2-btn">${s.sfxMuted ? '🔇' : '🔊'}</button>
+              <button id="g2SfxTestBtn" class="g2-btn">试听</button>
+            </div>
+            <div class="g2-vol-row">
+              <label for="g2BgmSlider">背景音乐 (BGM)</label>
+              <input id="g2BgmSlider" type="range" min="1" max="100" value="${s.bgmVolume}" />
+              <span class="g2-vol-val" id="g2BgmVal">${s.bgmMuted ? '静音' : `${s.bgmVolume}`}</span>
+              <button id="g2BgmMuteBtn" class="g2-btn">${s.bgmMuted ? '🔇' : '🎵'}</button>
+            </div>
+          </div>
+
+          <div class="g2-settings-section">
+            <div class="g2-sec-title">⌨️ 操作快捷键</div>
+            <div class="g2-key-grid">${actionHtml}</div>
+            <div class="g2-sec-title" style="margin-top:10px">🎒 快捷物品栏（1–9）</div>
+            <div class="g2-key-grid hotbar">${hotbarHtml}</div>
+          </div>
+
+          <div class="g2-modal-actions">
+            <button id="g2ResetSettingsBtn" class="g2-btn">↺ 恢复默认设置</button>
+            <button id="g2DoneSettingsBtn" class="g2-btn primary">完成</button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  private renderGuideModalHtml(): string {
+    const k = this.settings.keys;
+    const moveTxt = `${formatKeyCodeLabel(k.moveUp)}/${formatKeyCodeLabel(k.moveLeft)}/${formatKeyCodeLabel(k.moveDown)}/${formatKeyCodeLabel(k.moveRight)}`;
+    const fKey = formatKeyCodeLabel(k.interact);
+    const rKey = formatKeyCodeLabel(k.swapHand);
+    const eKey = formatKeyCodeLabel(k.openBag);
+    const pKey = formatKeyCodeLabel(k.pause);
+
+    return `
+      <div class="mc-backdrop" id="g2GuideBackdrop">
+        <div class="g2-panel-modal">
+          <div class="mc-win-head">
+            <div>
+              <div class="mc-win-title">📖 游戏说明 · 末日孤村生存指南</div>
+              <div class="mc-win-sub">昼夜交替 · 搜刮物资 · 守护安全屋</div>
+            </div>
+            <button id="g2CloseSubModal" class="g2-btn">关闭</button>
+          </div>
+
+          <div class="g2-guide-body">
+            <div class="g2-guide-card">
+              <h4>1. 生存核心指标</h4>
+              <p>随时关注底部的 <strong>生命、精神、水分、食物</strong> 四项状态：任意一项归零即生存失败。每昼夜各 10 分钟；白昼出门搜刮，入夜后丧尸刷新与索敌翻倍。</p>
+            </div>
+            <div class="g2-guide-card">
+              <h4>2. 安全屋、睡眠与修门</h4>
+              <p>回到安全屋后<strong>丧尸会立刻失去仇恨并随机游荡</strong>，且屋内持续回血、但有人在屋内时房门每分钟掉 1 点耐久。靠近床铺按 <strong>${fKey}</strong> 睡觉（回复精神且回血翻倍），再短按 <strong>${fKey}</strong> 起床；夜晚睡觉时<strong>长按 ${fKey} 2 秒</strong>跳过黑夜（多人需全员长按确认）。房门受损时靠近按 <strong>${fKey}</strong> 消耗 10 木材 + 10 石头修复。</p>
+            </div>
+            <div class="g2-guide-card">
+              <h4>3. 战斗、护甲与合成</h4>
+              <p>鼠标左键挥刀/挥拳，无法隔着墙体或障碍物攻击敌人；穿着白色胸甲可抵御丧尸撕咬并防中毒，胸甲损坏后被咬会中毒掉血。按 <strong>${eKey}</strong> 打开 <strong>10×2 背包与 2×2 合成台</strong>，放入 2~4 件同款武器或胸甲可合并为高耐久成品（总耐久 ×1.25）。</p>
+            </div>
+            <div class="g2-guide-card">
+              <h4>4. 基础操作（可在「游戏设置」自定义）</h4>
+              <p>移动：<strong>${moveTxt}</strong> ｜ 攻击：<strong>鼠标左键</strong> ｜ 吃喝/穿戴：<strong>鼠标右键</strong> ｜ 快捷栏：<strong>1~9</strong> ｜ 主副手切换：<strong>${rKey}</strong> ｜ 互动/睡觉/修门：<strong>${fKey}</strong> ｜ 背包：<strong>${eKey}</strong> ｜ 暂停：<strong>${pKey}</strong></p>
+            </div>
+          </div>
+
+          <div class="g2-modal-actions">
+            <button id="g2CloseGuideBtn" class="g2-btn primary">明白了</button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  private renderConfirmResetModalHtml(): string {
+    return `
+      <div class="mc-backdrop" id="g2ConfirmResetBackdrop">
+        <div class="g2-modal-card confirm-card">
+          <h2>⚠️ 确认重新开始</h2>
+          <p>重开将丢失当前进度，建议先进行存档，是否确认重开</p>
+          <div class="g2-confirm-actions">
+            <button id="g2CancelResetBtn" class="g2-btn">取消</button>
+            <button id="g2ConfirmResetBtn" class="g2-btn danger-btn">确认重开</button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  private renderMainMenuHtml(): string {
+    const saved = game2SaveStore.loadSolo();
+    const hasSave = saved.activeRun !== null;
+    const subInfo = hasSave
+      ? `上次存档：第 ${saved.activeRun!.day} 天 · 击杀 ${saved.activeRun!.kills} 只丧尸`
+      : '暂无进行中存档 · 点击「重新开始」踏入末日新手村';
+
+    return `
+      <div class="g2-menu-backdrop">
+        <div class="g2-menu-card">
+          <div class="g2-menu-badge">POST-APOCALYPTIC SURVIVAL</div>
+          <h1 class="g2-menu-title">末日孤村</h1>
+          <div class="g2-menu-sub">Doomsday Village · 单人孤村生存</div>
+          <div class="g2-menu-save-hint">${subInfo}</div>
+
+          <div class="g2-menu-btns">
+            <button id="g2MenuContinueBtn" class="g2-menu-btn primary" ${hasSave ? '' : 'disabled'}>▶️ 继续游戏</button>
+            <button id="g2MenuRestartBtn" class="g2-menu-btn">🔄 重新开始</button>
+            <button id="g2MenuSettingsBtn" class="g2-menu-btn">⚙️ 游戏设置</button>
+            <button id="g2MenuGuideBtn" class="g2-menu-btn">📖 游戏说明</button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  private renderPauseMenuHtml(): string {
+    return `
+      <div class="mc-backdrop" id="g2PauseBackdrop">
+        <div class="g2-menu-card pause-card">
+          <h2 class="g2-pause-title">⏸️ 游戏已暂停</h2>
+          <div class="g2-menu-sub">第 ${this.state.day} 天 · 击杀 ${this.state.kills} 只丧尸</div>
+          <div class="g2-menu-btns">
+            <button id="g2PauseResumeBtn" class="g2-menu-btn primary">▶️ 继续游戏</button>
+            <button id="g2PauseSaveBtn" class="g2-menu-btn">💾 立即存档</button>
+            <button id="g2PauseSettingsBtn" class="g2-menu-btn">⚙️ 游戏设置</button>
+            <button id="g2PauseGuideBtn" class="g2-menu-btn">📖 游戏说明</button>
+            <button id="g2PauseMainMenuBtn" class="g2-menu-btn">🏠 返回主菜单</button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
   private syncModal(): void {
-    const modalSlot = this.root.querySelector('#g2ModalSlot');
+    const modalSlot = this.root.querySelector<HTMLElement>('#g2ModalSlot');
     if (!modalSlot) return;
 
+    // Highest priority: Sub-modals (Settings / Guide / Confirm Reset)
+    if (this.subModal === 'settings') {
+      modalSlot.innerHTML = this.renderSettingsModalHtml();
+      this.bindSettingsModalEvents(modalSlot);
+      return;
+    }
+    if (this.subModal === 'guide') {
+      modalSlot.innerHTML = this.renderGuideModalHtml();
+      modalSlot.querySelector('#g2CloseSubModal')?.addEventListener('click', () => {
+        this.subModal = 'none';
+        this.syncModal();
+      });
+      modalSlot.querySelector('#g2CloseGuideBtn')?.addEventListener('click', () => {
+        this.subModal = 'none';
+        this.syncModal();
+      });
+      modalSlot.querySelector('#g2GuideBackdrop')?.addEventListener('click', (e) => {
+        if (e.target === e.currentTarget) {
+          this.subModal = 'none';
+          this.syncModal();
+        }
+      });
+      return;
+    }
+    if (this.subModal === 'confirm_reset') {
+      modalSlot.innerHTML = this.renderConfirmResetModalHtml();
+      modalSlot.querySelector('#g2CancelResetBtn')?.addEventListener('click', () => {
+        this.subModal = 'none';
+        this.syncModal();
+      });
+      modalSlot.querySelector('#g2ConfirmResetBtn')?.addEventListener('click', () => {
+        this.startFreshGame();
+      });
+      modalSlot.querySelector('#g2ConfirmResetBackdrop')?.addEventListener('click', (e) => {
+        if (e.target === e.currentTarget) {
+          this.subModal = 'none';
+          this.syncModal();
+        }
+      });
+      return;
+    }
+
+    // Main Menu
+    if (this.screenMode === 'menu') {
+      modalSlot.innerHTML = this.renderMainMenuHtml();
+      modalSlot.querySelector('#g2MenuContinueBtn')?.addEventListener('click', () => this.continueGame());
+      modalSlot.querySelector('#g2MenuRestartBtn')?.addEventListener('click', () => this.requestReset('menu'));
+      modalSlot.querySelector('#g2MenuSettingsBtn')?.addEventListener('click', () => {
+        this.subModal = 'settings';
+        this.syncModal();
+      });
+      modalSlot.querySelector('#g2MenuGuideBtn')?.addEventListener('click', () => {
+        this.subModal = 'guide';
+        this.syncModal();
+      });
+      return;
+    }
+
+    // Death screen
     if (this.state.status === 'dead') {
       modalSlot.innerHTML = `
         <div class="mc-backdrop">
@@ -590,21 +1086,51 @@ export class DoomsdayApp {
               死因：<strong>${this.state.deathReason}</strong><br/>
               存活天数：第 <strong>${this.state.day}</strong> 天 ｜ 击杀丧尸：<strong>${this.state.kills}</strong> 只
             </p>
-            <button id="g2RespawnBtn" class="g2-btn primary" style="margin-top:12px;padding:8px 20px">🔄 重新开始生存</button>
+            <div class="g2-confirm-actions" style="margin-top:14px">
+              <button id="g2DeathMenuBtn" class="g2-btn">🏠 返回主菜单</button>
+              <button id="g2RespawnBtn" class="g2-btn primary">🔄 重新开始生存</button>
+            </div>
           </div>
         </div>
       `;
-      modalSlot.querySelector('#g2RespawnBtn')?.addEventListener('click', () => {
+      modalSlot.querySelector('#g2RespawnBtn')?.addEventListener('click', () => this.startFreshGame());
+      modalSlot.querySelector('#g2DeathMenuBtn')?.addEventListener('click', () => {
         game2SaveStore.clearSoloRun();
-        this.state = createNewGame2State();
+        this.screenMode = 'menu';
+        this.paused = false;
         this.bagOpen = false;
-        this.persist();
-        this.syncModal();
-        this.syncHud();
+        this.syncAllUi();
       });
       return;
     }
 
+    // Pause Menu
+    if (this.paused) {
+      modalSlot.innerHTML = this.renderPauseMenuHtml();
+      modalSlot.querySelector('#g2PauseResumeBtn')?.addEventListener('click', () => this.togglePause());
+      modalSlot.querySelector('#g2PauseSaveBtn')?.addEventListener('click', () => {
+        this.persist();
+        this.showToast('💾 存档已保存');
+      });
+      modalSlot.querySelector('#g2PauseSettingsBtn')?.addEventListener('click', () => {
+        this.subModal = 'settings';
+        this.syncModal();
+      });
+      modalSlot.querySelector('#g2PauseGuideBtn')?.addEventListener('click', () => {
+        this.subModal = 'guide';
+        this.syncModal();
+      });
+      modalSlot.querySelector('#g2PauseMainMenuBtn')?.addEventListener('click', () => {
+        this.persist();
+        this.paused = false;
+        this.bagOpen = false;
+        this.screenMode = 'menu';
+        this.syncAllUi();
+      });
+      return;
+    }
+
+    // Backpack Modal (10x2 main bag + 10-slot quickbar [R + 1..9])
     if (!this.bagOpen) {
       modalSlot.innerHTML = '';
       return;
@@ -615,6 +1141,8 @@ export class DoomsdayApp {
     const hasArmor = p.equipment.chestArmor !== null && (p.equipment.chestArmor.durability ?? 0) > 0;
     const hasKnife = mainItem !== null && mainItem.itemId === 'white_knife' && (mainItem.durability ?? 0) > 0;
     const craftPreview = evaluateCraftGrid(p.craftGrid);
+    const swapKeyLbl = formatKeyCodeLabel(this.settings.keys.swapHand);
+    const bagKeyLbl = formatKeyCodeLabel(this.settings.keys.openBag);
 
     const craftGridHtml = p.craftGrid
       .map((st, idx) => this.renderSlotHtml({ loc: 'craft', index: idx }, st, { draggable: true }))
@@ -627,7 +1155,7 @@ export class DoomsdayApp {
     const hotbarHtml = p.hotbar
       .map((st, idx) =>
         this.renderSlotHtml({ loc: 'hotbar', index: idx }, st, {
-          keyLabel: idx === 9 ? '0' : String(idx + 1),
+          keyLabel: formatKeyCodeLabel(this.settings.keys.hotbar[idx]),
           selected: idx === p.selectedHotbarIndex,
           draggable: true,
         })
@@ -640,9 +1168,9 @@ export class DoomsdayApp {
           <div class="mc-win-head">
             <div>
               <div class="mc-win-title">🎒 幸存者背包与 2×2 合成</div>
-              <div class="mc-win-sub">拖拽交换/合并物品 · Shift+左键或双击快捷切换 · 右键吃喝/穿戴 · E/Esc 关闭</div>
+              <div class="mc-win-sub">拖拽交换/合并 · Shift+左键或双击快捷切换 · 右键吃喝/穿戴 · ${bagKeyLbl}/Esc 关闭</div>
             </div>
-            <button id="mcCloseBtn" class="g2-btn">关闭 (E)</button>
+            <button id="mcCloseBtn" class="g2-btn">关闭 (${bagKeyLbl})</button>
           </div>
 
           <div class="mc-top-area">
@@ -655,8 +1183,8 @@ export class DoomsdayApp {
                 ${renderSurvivorPaperDollSvg(hasArmor, hasKnife)}
               </div>
               <div class="mc-equip-col">
-                <span class="mc-win-sub">副手 (F)</span>
-                ${this.renderSlotHtml({ loc: 'offHand' }, p.equipment.offHand, { keyLabel: 'F', draggable: true })}
+                <span class="mc-win-sub">副手 (${swapKeyLbl})</span>
+                ${this.renderSlotHtml({ loc: 'offHand' }, p.equipment.offHand, { keyLabel: swapKeyLbl, draggable: true })}
               </div>
             </div>
 
@@ -677,11 +1205,14 @@ export class DoomsdayApp {
             </div>
           </div>
 
-          <div class="mc-section-lbl"><span>主背包（5×4 = 20 格）</span><span>同款堆叠上限 20 · 武器/胸甲单格 1 件</span></div>
+          <div class="mc-section-lbl"><span>主背包（10×2 = 20 格）</span><span>同款堆叠上限 20 · 武器/胸甲单格 1 件</span></div>
           <div class="mc-backpack-grid">${backpackHtml}</div>
 
-          <div class="mc-section-lbl"><span>快捷物品栏（10 格 · 键盘 1~9 / 0 切换）</span></div>
-          <div class="mc-hotbar-modal-grid">${hotbarHtml}</div>
+          <div class="mc-section-lbl"><span>快捷物品栏（副手 ${swapKeyLbl} + 1~9 共 10 格）</span></div>
+          <div class="mc-hotbar-modal-grid">
+            ${this.renderSlotHtml({ loc: 'offHand' }, p.equipment.offHand, { keyLabel: swapKeyLbl, draggable: true })}
+            ${hotbarHtml}
+          </div>
         </div>
       </div>
     `;
@@ -699,7 +1230,6 @@ export class DoomsdayApp {
       this.syncHud();
     });
 
-    // Bind Drag-Drop, Shift/Double-Click Quick Transfer & Right-Click Consume on EVERY slot!
     modalSlot.querySelectorAll<HTMLButtonElement>('.mc-slot[data-slot-loc]').forEach((btn) => {
       const addr = parseSlotDataset(btn);
       if (!addr) return;
@@ -756,6 +1286,111 @@ export class DoomsdayApp {
           this.syncModal();
           this.syncHud();
         }
+      });
+    });
+  }
+
+  private bindSettingsModalEvents(modalSlot: HTMLElement): void {
+    const closeSettings = () => {
+      this.rebinding = null;
+      this.subModal = 'none';
+      this.syncAllUi();
+    };
+    modalSlot.querySelector('#g2CloseSubModal')?.addEventListener('click', closeSettings);
+    modalSlot.querySelector('#g2DoneSettingsBtn')?.addEventListener('click', closeSettings);
+    modalSlot.querySelector('#g2SettingsBackdrop')?.addEventListener('click', (e) => {
+      if (e.target === e.currentTarget) closeSettings();
+    });
+
+    const sfxSlider = modalSlot.querySelector<HTMLInputElement>('#g2SfxSlider');
+    const bgmSlider = modalSlot.querySelector<HTMLInputElement>('#g2BgmSlider');
+    const sfxVal = modalSlot.querySelector<HTMLElement>('#g2SfxVal');
+    const bgmVal = modalSlot.querySelector<HTMLElement>('#g2BgmVal');
+
+    sfxSlider?.addEventListener('input', () => {
+      this.settings.sfxVolume = Number(sfxSlider.value);
+      this.settings.sfxMuted = false;
+      soundEngine.setVolumes(
+        this.settings.sfxVolume,
+        this.settings.bgmVolume,
+        this.settings.sfxMuted,
+        this.settings.bgmMuted
+      );
+      game2SaveStore.saveSettings(this.settings);
+      if (sfxVal) sfxVal.textContent = String(this.settings.sfxVolume);
+    });
+
+    bgmSlider?.addEventListener('input', () => {
+      this.settings.bgmVolume = Number(bgmSlider.value);
+      this.settings.bgmMuted = false;
+      soundEngine.setVolumes(
+        this.settings.sfxVolume,
+        this.settings.bgmVolume,
+        this.settings.sfxMuted,
+        this.settings.bgmMuted
+      );
+      game2SaveStore.saveSettings(this.settings);
+      if (bgmVal) bgmVal.textContent = String(this.settings.bgmVolume);
+    });
+
+    modalSlot.querySelector('#g2SfxMuteBtn')?.addEventListener('click', () => {
+      this.settings.sfxMuted = !this.settings.sfxMuted;
+      soundEngine.setVolumes(
+        this.settings.sfxVolume,
+        this.settings.bgmVolume,
+        this.settings.sfxMuted,
+        this.settings.bgmMuted
+      );
+      game2SaveStore.saveSettings(this.settings);
+      this.syncModal();
+    });
+
+    modalSlot.querySelector('#g2BgmMuteBtn')?.addEventListener('click', () => {
+      this.settings.bgmMuted = !this.settings.bgmMuted;
+      soundEngine.setVolumes(
+        this.settings.sfxVolume,
+        this.settings.bgmVolume,
+        this.settings.sfxMuted,
+        this.settings.bgmMuted
+      );
+      game2SaveStore.saveSettings(this.settings);
+      this.syncModal();
+    });
+
+    modalSlot.querySelector('#g2SfxTestBtn')?.addEventListener('click', () => {
+      soundEngine.unlock();
+      soundEngine.play('knife_swing');
+      window.setTimeout(() => soundEngine.play('hit_impact'), 120);
+    });
+
+    modalSlot.querySelector('#g2ResetSettingsBtn')?.addEventListener('click', () => {
+      this.rebinding = null;
+      this.settings = game2SaveStore.resetSettings();
+      soundEngine.setVolumes(
+        this.settings.sfxVolume,
+        this.settings.bgmVolume,
+        this.settings.sfxMuted,
+        this.settings.bgmMuted
+      );
+      this.showToast('↺ 已恢复默认快捷键与音量 (20)');
+      this.syncAllUi();
+    });
+
+    modalSlot.querySelectorAll<HTMLButtonElement>('[data-rebind-action]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const field = btn.dataset.rebindAction as Exclude<keyof Game2Keybindings, 'hotbar'>;
+        const label = btn.dataset.rebindLabel ?? field;
+        this.rebinding = { kind: 'action', field, label };
+        this.syncModal();
+      });
+    });
+
+    modalSlot.querySelectorAll<HTMLButtonElement>('[data-rebind-hotbar]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const index = Number(btn.dataset.rebindHotbar);
+        const label = btn.dataset.rebindLabel ?? `快捷栏 ${index + 1}`;
+        this.rebinding = { kind: 'hotbar', index, label };
+        this.syncModal();
       });
     });
   }
