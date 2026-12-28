@@ -1,6 +1,6 @@
 import { getGame2Config } from '../core/config';
 import { isNightTime } from '../core/engine';
-import { getActiveMainHandItem, ITEM_META } from '../core/items';
+import { getActiveMainHandItem } from '../core/items';
 import type { Game2State } from '../core/types';
 import { drawPlayerModel, drawZombieModel, getItemTextureImage } from './sprites';
 
@@ -166,23 +166,19 @@ export function renderGame2Canvas(
   ctx.stroke();
   ctx.restore();
 
-  // 5. Ground Loot Drops (using our crisp hand-crafted item textures!)
+  // 5. Ground Loot Drops (enlarged to match the yellow halo circle, icon-only without text)
   for (const d of state.drops) {
-    const meta = ITEM_META[d.item.itemId];
     const pulse = 0.8 + 0.2 * Math.sin(d.ageSec * 5);
+    const haloR = 17;
+    const iconSize = 36; // matches the 34px yellow circle diameter cleanly accounting for SVG margin
     ctx.fillStyle = `rgba(250, 204, 21, ${0.24 * pulse})`;
     ctx.beginPath();
-    ctx.arc(d.x, d.y, 17, 0, Math.PI * 2);
+    ctx.arc(d.x, d.y, haloR, 0, Math.PI * 2);
     ctx.fill();
     const img = getItemTextureImage(d.item.itemId);
     if (img) {
-      ctx.drawImage(img, d.x - 14, d.y - 14, 28, 28);
+      ctx.drawImage(img, d.x - iconSize / 2, d.y - iconSize / 2, iconSize, iconSize);
     }
-    ctx.font = 'bold 10px sans-serif';
-    ctx.fillStyle = '#fef08a';
-    ctx.textAlign = 'center';
-    const durStr = d.item.durability !== undefined ? `(${d.item.durability})` : '';
-    ctx.fillText(`${meta.name}${durStr}`, d.x, d.y + 21);
   }
 
   // 6. Articulated Zombie Models

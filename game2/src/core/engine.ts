@@ -478,6 +478,79 @@ function handleZombieBitePlayer(state: Game2State, zombie: ZombieEntity): void {
   if (p.hp <= 0) killPlayer(state, '生命值归零（被丧尸击杀）');
 }
 
+function segmentIntersectsRect(
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  rx: number,
+  ry: number,
+  rw: number,
+  rh: number
+): boolean {
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  let tMin = 0;
+  let tMax = 1;
+
+  if (Math.abs(dx) < 1e-8) {
+    if (x1 < rx || x1 > rx + rw) return false;
+  } else {
+    let tx1 = (rx - x1) / dx;
+    let tx2 = (rx + rw - x1) / dx;
+    if (tx1 > tx2) {
+      const tmp = tx1;
+      tx1 = tx2;
+      tx2 = tmp;
+    }
+    tMin = Math.max(tMin, tx1);
+    tMax = Math.min(tMax, tx2);
+    if (tMin > tMax) return false;
+  }
+
+  if (Math.abs(dy) < 1e-8) {
+    if (y1 < ry || y1 > ry + rh) return false;
+  } else {
+    let ty1 = (ry - y1) / dy;
+    let ty2 = (ry + rh - y1) / dy;
+    if (ty1 > ty2) {
+      const tmp = ty1;
+      ty1 = ty2;
+      ty2 = tmp;
+    }
+    tMin = Math.max(tMin, ty1);
+    tMax = Math.min(tMax, ty2);
+    if (tMin > tMax) return false;
+  }
+
+  return tMax >= tMin;
+}
+
+/**
+ * Returns true only if there is an unobstructed line of sight between (x1, y1) and (x2, y2).
+ * Blocks melee hits through walls, abandoned huts, trees, rocks, and the closed safe-house door.
+ */
+export function hasClearLineOfSight(
+  state: Game2State,
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number
+): boolean {
+  for (const o of state.obstacles) {
+    if (segmentIntersectsRect(x1, y1, x2, y2, o.x, o.y, o.w, o.h)) {
+      return false;
+    }
+  }
+  const sh = state.safeHouse;
+  if (sh.durability > 0) {
+    if (segmentIntersectsRect(x1, y1, x2, y2, sh.doorX - sh.doorW / 2, sh.doorY, sh.doorW, 16)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 export function triggerPlayerAttack(state: Game2State, targetWorldX: number, targetWorldY: number): boolean {
   if (state.status !== 'playing') return false;
   const p = state.player;
@@ -510,6 +583,9 @@ export function triggerPlayerAttack(state: Game2State, targetWorldX: number, tar
     while (diff > Math.PI) diff -= Math.PI * 2;
     while (diff < -Math.PI) diff += Math.PI * 2;
     if (dist > 26 && Math.abs(diff) > (65 * Math.PI) / 180) continue;
+
+    // Cannot hit enemies through walls, trees, rocks, huts, or the closed safe-house door
+    if (!hasClearLineOfSight(state, p.x, p.y, z.x, z.y)) continue;
 
     hitAny = true;
     const dmg = Math.max(1, atk - z.def);
@@ -1026,7 +1102,12 @@ export function stepGame2(state: Game2State, rawDtSec: number, input: InputState
         z.y = m.y;
         z.walkPhase += dt * (z.agility * 1.25);
       }
-      if (canTargetPlayer && dist <= PLAYER_RADIUS + ZOMBIE_RADIUS + 8 && z.attackCooldownSec <= 0) {
+      if (
+        canTargetPlayer &&
+        dist <= PLAYER_RADIUS + ZOMBIE_RADIUS + 8 &&
+        z.attackCooldownSec <= 0 &&
+        hasClearLineOfSight(state, z.x, z.y, p.x, p.y)
+      ) {
         z.attackCooldownSec = cfg.zombie.attackIntervalSec;
         handleZombieBitePlayer(state, z);
         if (state.status !== 'playing') return;
