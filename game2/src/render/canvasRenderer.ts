@@ -2,7 +2,35 @@ import { getGame2Config } from '../core/config';
 import { hasWallLineOfSight, isNightTime } from '../core/engine';
 import { getActiveMainHandItem } from '../core/items';
 import type { Game2State, HouseRoom, SafeHouseState, VillageHouse } from '../core/types';
-import { drawPlayerModel, drawZombieModel, getItemTextureImage } from './sprites';
+import { drawCompanionDog, drawPlayerModel, drawZombieModel, getItemTextureImage, getRealisticAsset } from './sprites';
+
+let _groundPat: CanvasPattern | null = null;
+let _brickPat: CanvasPattern | null = null;
+let _floorPat: CanvasPattern | null = null;
+function _getPat(ctx: CanvasRenderingContext2D, key: 'ground' | 'brickWall' | 'houseFloor'): CanvasPattern | null {
+  const img = getRealisticAsset(key);
+  if (!img) return null;
+  if (key === 'ground') return _groundPat ?? (_groundPat = ctx.createPattern(img, 'repeat'));
+  if (key === 'brickWall') return _brickPat ?? (_brickPat = ctx.createPattern(img, 'repeat'));
+  return _floorPat ?? (_floorPat = ctx.createPattern(img, 'repeat'));
+}
+function _drawBrickWall(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number): void {
+  const pat = _getPat(ctx, 'brickWall');
+  ctx.fillStyle = 'rgba(0,0,0,0.44)';
+  ctx.fillRect(x + 5, y + 6, w, h);
+  ctx.fillStyle = '#4e463f';
+  ctx.fillRect(x, y, w, h);
+  if (pat) {
+    ctx.save();
+    ctx.globalAlpha = 0.85;
+    ctx.fillStyle = pat;
+    ctx.fillRect(x, y, w, h);
+    ctx.restore();
+  }
+  ctx.strokeStyle = 'rgba(18,16,14,0.68)';
+  ctx.lineWidth = 1.6;
+  ctx.strokeRect(x, y, w, h);
+}
 import { computeVisibilityPolygon } from './visibility';
 
 export interface CameraProjection {
@@ -600,14 +628,32 @@ export function renderGame2Canvas(
   const cx = Math.floor(state.mapTilesW / 2);
   const cy = Math.floor(state.mapTilesH / 2);
 
+  const gPat = _getPat(ctx, 'ground');
+  if (gPat) {
+    ctx.fillStyle = gPat;
+    ctx.fillRect(startCol * T, startRow * T, (endCol - startCol + 1) * T, (endRow - startRow + 1) * T);
+    ctx.fillStyle = 'rgba(14, 18, 19, 0.24)';
+    ctx.fillRect(startCol * T, startRow * T, (endCol - startCol + 1) * T, (endRow - startRow + 1) * T);
+  }
   for (let r = startRow; r <= endRow; r++) {
     for (let c = startCol; c <= endCol; c++) {
       const isRoad = Math.abs(c - cx) <= 1 || Math.abs(r - cy) <= 1;
-      const checker = (r + c) % 2 === 0;
-      ctx.fillStyle = isRoad ? (checker ? '#3a332a' : '#352e26') : checker ? '#232e21' : '#1f291d';
-      ctx.fillRect(c * T, r * T, T, T);
-      ctx.strokeStyle = 'rgba(255,255,255,0.03)';
-      ctx.strokeRect(c * T, r * T, T, T);
+      if (!gPat) {
+        const checker = (r + c) % 2 === 0;
+        ctx.fillStyle = isRoad ? (checker ? '#32302d' : '#2d2b29') : checker ? '#1f2421' : '#1b201e';
+        ctx.fillRect(c * T, r * T, T, T);
+      } else if (isRoad) {
+        ctx.fillStyle = 'rgba(32, 34, 36, 0.56)';
+        ctx.fillRect(c * T, r * T, T, T);
+      }
+      if (isRoad && c === cx && r % 2 === 0) {
+        ctx.fillStyle = 'rgba(205, 192, 148, 0.24)';
+        ctx.fillRect(c * T + T * 0.46, r * T + 6, Math.max(3, T * 0.08), T - 14);
+      }
+      if (isRoad && r === cy && c % 2 === 0) {
+        ctx.fillStyle = 'rgba(205, 192, 148, 0.24)';
+        ctx.fillRect(c * T + 6, r * T + T * 0.46, T - 14, Math.max(3, T * 0.08));
+      }
     }
   }
 
@@ -626,7 +672,22 @@ export function renderGame2Canvas(
 
   // 2. Safe House interior (wooden planks + bed + 10x5 chest)
   const shIntact = sh.durability > 0;
+  const shFloorPat = _getPat(ctx, 'houseFloor');
   ctx.fillStyle = shIntact ? '#493728' : '#382422';
+  ctx.fillRect(sh.x, sh.y, sh.w, sh.h);
+  if (shFloorPat) {
+    ctx.save();
+    ctx.globalAlpha = shIntact ? 0.88 : 0.62;
+    ctx.fillStyle = shFloorPat;
+    ctx.fillRect(sh.x, sh.y, sh.w, sh.h);
+    ctx.restore();
+  }
+  const lanternT = typeof performance !== 'undefined' ? performance.now() * 0.004 : 0;
+  const lp = 0.86 + Math.sin(lanternT) * 0.14;
+  const lg = ctx.createRadialGradient(sh.x + sh.w * 0.5, sh.y + sh.h * 0.42, 8, sh.x + sh.w * 0.5, sh.y + sh.h * 0.42, Math.max(sh.w, sh.h) * 0.72 * lp);
+  lg.addColorStop(0, 'rgba(255, 196, 108, 0.26)');
+  lg.addColorStop(1, 'rgba(255, 165, 70, 0)');
+  ctx.fillStyle = lg;
   ctx.fillRect(sh.x, sh.y, sh.w, sh.h);
 
   ctx.strokeStyle = 'rgba(0,0,0,0.22)';
@@ -711,6 +772,14 @@ export function renderGame2Canvas(
           : '#3d3731';
       ctx.fillStyle = fill;
       ctx.fillRect(room.x, room.y, room.w, room.h);
+      const rPat = _getPat(ctx, 'houseFloor');
+      if (rPat && (room.kind === 'living' || room.kind === 'master_bedroom' || room.kind === 'bedroom' || room.kind === 'study')) {
+        ctx.save();
+        ctx.globalAlpha = 0.55;
+        ctx.fillStyle = rPat;
+        ctx.fillRect(room.x, room.y, room.w, room.h);
+        ctx.restore();
+      }
 
       ctx.strokeStyle = 'rgba(255,255,255,0.05)';
       ctx.lineWidth = 1;
@@ -766,11 +835,7 @@ export function renderGame2Canvas(
       continue;
     }
     if (o.kind === 'wall') {
-      ctx.fillStyle = '#6b6359';
-      ctx.fillRect(o.x, o.y, o.w, o.h);
-      ctx.strokeStyle = '#3b352f';
-      ctx.lineWidth = 1.6;
-      ctx.strokeRect(o.x, o.y, o.w, o.h);
+      _drawBrickWall(ctx, o.x, o.y, o.w, o.h);
     } else if (o.kind === 'fence') {
       ctx.fillStyle = '#94a3b8';
       ctx.fillRect(o.x, o.y, o.w, o.h);
@@ -780,18 +845,31 @@ export function renderGame2Canvas(
     } else if (o.kind === 'tree') {
       const cxT = o.x + o.w / 2;
       const cyT = o.y + o.h / 2;
-      ctx.fillStyle = 'rgba(0,0,0,0.28)';
-      ctx.beginPath();
-      ctx.arc(cxT + 4, cyT + 5, 18, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = '#2d4a2b';
-      ctx.beginPath();
-      ctx.arc(cxT, cyT, 17, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = '#3d6338';
-      ctx.beginPath();
-      ctx.arc(cxT - 3, cyT - 3, 11, 0, Math.PI * 2);
-      ctx.fill();
+      const deadTree = getRealisticAsset('deadTree');
+      if (deadTree) {
+        const nowT = typeof performance !== 'undefined' ? performance.now() * 0.001 : 0;
+        const nearP = Math.hypot(p.x - cxT, p.y - cyT) < 58;
+        const sz = Math.max(o.w, o.h) * 2.25;
+        ctx.save();
+        ctx.translate(cxT, cyT);
+        ctx.fillStyle = 'rgba(0,0,0,0.42)';
+        ctx.beginPath();
+        ctx.ellipse(6, 8, sz * 0.34, sz * 0.24, 0.2, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.rotate(((cxT * 0.017 + cyT * 0.029) % (Math.PI * 2)) + Math.sin(nowT * 0.9 + cxT * 0.03) * 0.02);
+        if (nearP) ctx.globalAlpha = 0.28;
+        ctx.drawImage(deadTree, -sz / 2, -sz / 2, sz, sz);
+        ctx.restore();
+      } else {
+        ctx.fillStyle = 'rgba(0,0,0,0.34)';
+        ctx.beginPath();
+        ctx.arc(cxT + 4, cyT + 5, 18, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#332c24';
+        ctx.beginPath();
+        ctx.arc(cxT, cyT, 15, 0, Math.PI * 2);
+        ctx.fill();
+      }
       if (o.hp !== undefined && o.maxHp && o.hp < o.maxHp) {
         ctx.fillStyle = 'rgba(0,0,0,0.75)';
         ctx.fillRect(cxT - 15, o.y + o.h + 4, 30, 4);
@@ -851,6 +929,7 @@ export function renderGame2Canvas(
   }
 
   // 7. Articulated Player Survivor Model + Melee Slash Arc VFX
+  drawCompanionDog(ctx, p);
   drawPlayerModel(ctx, p);
 
   if (p.slashAnimSec > 0) {
@@ -859,14 +938,22 @@ export function renderGame2Canvas(
     const alpha = Math.min(1, p.slashAnimSec / 0.2);
     const rangePx = (hasWeapon ? cfg.weapon.knifeRangeTiles : 1.15) * T;
     ctx.save();
-    ctx.strokeStyle = `rgba(254, 240, 138, ${alpha * 0.9})`;
-    ctx.fillStyle = `rgba(254, 240, 138, ${alpha * 0.22})`;
-    ctx.lineWidth = 4;
+    // Skystrider-style double-layered teal-cyan + gold core crescent slash
+    ctx.fillStyle = `rgba(92, 225, 230, ${alpha * 0.16})`;
     ctx.beginPath();
     ctx.moveTo(p.x, p.y);
-    ctx.arc(p.x, p.y, rangePx, p.slashAngle - 0.95, p.slashAngle + 0.95);
+    ctx.arc(p.x, p.y, rangePx, p.slashAngle - 1.05, p.slashAngle + 1.05);
     ctx.closePath();
     ctx.fill();
+    ctx.strokeStyle = `rgba(127, 243, 255, ${alpha * 0.92})`;
+    ctx.lineWidth = 8 * alpha + 1.5;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, rangePx * 0.94, p.slashAngle - 1.05, p.slashAngle + 1.05);
+    ctx.stroke();
+    ctx.strokeStyle = `rgba(255, 234, 150, ${alpha * 0.95})`;
+    ctx.lineWidth = 3.2 * alpha + 1;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, rangePx * 0.86, p.slashAngle - 0.9, p.slashAngle + 0.9);
     ctx.stroke();
     ctx.restore();
   }
@@ -939,11 +1026,7 @@ export function renderGame2Canvas(
         for (const o of state.obstacles) {
           if (!o.id.startsWith(wallPrefix)) continue;
           if (o.kind === 'wall') {
-            ctx.fillStyle = '#6b6359';
-            ctx.fillRect(o.x, o.y, o.w, o.h);
-            ctx.strokeStyle = '#3b352f';
-            ctx.lineWidth = 1.6;
-            ctx.strokeRect(o.x, o.y, o.w, o.h);
+            _drawBrickWall(ctx, o.x, o.y, o.w, o.h);
           } else if (o.kind === 'fence') {
             ctx.fillStyle = '#94a3b8';
             ctx.fillRect(o.x, o.y, o.w, o.h);
@@ -983,6 +1066,22 @@ export function renderGame2Canvas(
   }
   ctx.globalAlpha = 1;
   ctx.restore();
+
+  // 10b. Drifting overcast post-apocalyptic mist wisps
+  const mistTime = typeof performance !== 'undefined' ? performance.now() * 0.001 : 0;
+  for (let i = 0; i < 3; i++) {
+    const mx = ((mistTime * (14 + i * 5) + i * 420) % (width + 520)) - 260;
+    const my = height * (0.22 + i * 0.28) + Math.sin(mistTime * 0.3 + i) * 24;
+    const mg = ctx.createRadialGradient(mx, my, 18, mx, my, 260);
+    mg.addColorStop(0, isNightTime(state) ? 'rgba(195, 92, 88, 0.055)' : 'rgba(155, 178, 184, 0.055)');
+    mg.addColorStop(1, 'rgba(0, 0, 0, 0)');
+    ctx.fillStyle = mg;
+    ctx.beginPath();
+    ctx.ellipse(mx, my, 280, 100, 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.fillStyle = isNightTime(state) ? 'rgba(34, 12, 16, 0.14)' : 'rgba(16, 24, 26, 0.10)';
+  ctx.fillRect(0, 0, width, height);
 
   // 11. Night Lighting Vignette Overlay
   if (isNightTime(state)) {

@@ -122,7 +122,146 @@ export function getItemTextureImage(itemId: ItemId): HTMLImageElement | null {
 /**
  * Draws an articulated top-down Survivor model (boots, backpack, white chest armor, arms, knife & head).
  */
+
+// ---------- Realistic Post-Apocalyptic Sprite & Texture Cache (from 黑潮求生：红月魔剑) ----------
+export type RealisticAssetKey =
+  | 'player'
+  | 'playerWalk'
+  | 'dog'
+  | 'dogWalk'
+  | 'zombie'
+  | 'ground'
+  | 'houseFloor'
+  | 'brickWall'
+  | 'deadTree'
+  | 'wreckCar';
+
+const REALISTIC_ASSET_PATHS: Record<RealisticAssetKey, string> = {
+  player: './assets/player.png',
+  playerWalk: './assets/playerWalk.png',
+  dog: './assets/dog.png',
+  dogWalk: './assets/dogWalk.png',
+  zombie: './assets/zombie.png',
+  ground: './assets/ground.jpg',
+  houseFloor: './assets/houseFloor.jpg',
+  brickWall: './assets/brickWall.jpg',
+  deadTree: './assets/deadTree.png',
+  wreckCar: './assets/wreckCar.png',
+};
+
+const realisticCache: Partial<Record<RealisticAssetKey, HTMLImageElement>> = {};
+
+export function getRealisticAsset(key: RealisticAssetKey): HTMLImageElement | null {
+  if (typeof Image === 'undefined') return null;
+  let img = realisticCache[key];
+  if (!img) {
+    img = new Image();
+    img.src = REALISTIC_ASSET_PATHS[key];
+    realisticCache[key] = img;
+  }
+  return img.complete && img.naturalWidth > 0 ? img : null;
+}
+
+// Companion hound visual tracking state (purely cosmetic, zero gameplay mutation)
+const dogVisual = { x: 0, y: 0, angle: 0, walkPhase: 0, init: false };
+
+export function drawCompanionDog(ctx: CanvasRenderingContext2D, p: PlayerEntity): void {
+  const imgIdle = getRealisticAsset('dog');
+  const imgWalk = getRealisticAsset('dogWalk');
+  if (!imgIdle) return;
+
+  if (!dogVisual.init) {
+    dogVisual.x = p.x - Math.cos(p.facingAngle) * 34;
+    dogVisual.y = p.y - Math.sin(p.facingAngle) * 34 + 14;
+    dogVisual.angle = p.facingAngle;
+    dogVisual.init = true;
+  }
+  const targetX = p.x - Math.cos(p.facingAngle) * 32 - Math.sin(p.facingAngle) * 18;
+  const targetY = p.y - Math.sin(p.facingAngle) * 32 + Math.cos(p.facingAngle) * 18;
+  const dx = targetX - dogVisual.x;
+  const dy = targetY - dogVisual.y;
+  const d = Math.hypot(dx, dy);
+  const moving = d > 6;
+  if (d > 220) {
+    dogVisual.x = targetX;
+    dogVisual.y = targetY;
+  } else if (moving) {
+    const step = Math.min(d, 3.8);
+    dogVisual.x += (dx / d) * step;
+    dogVisual.y += (dy / d) * step;
+    dogVisual.angle = Math.atan2(dy, dx);
+    dogVisual.walkPhase += 0.24;
+  }
+
+  const useTrot = moving && imgWalk && Math.sin(dogVisual.walkPhase) > 0;
+  const img = useTrot && imgWalk ? imgWalk : imgIdle;
+  const bob = moving ? Math.abs(Math.sin(dogVisual.walkPhase * 1.4)) * 3.8 : Math.sin(performance.now() * 0.004) * 0.9;
+  const facingRight = Math.cos(dogVisual.angle) > 0;
+  const lean = moving ? Math.cos(dogVisual.walkPhase) * 0.07 : 0;
+
+  ctx.save();
+  ctx.translate(dogVisual.x, dogVisual.y);
+  ctx.fillStyle = 'rgba(0,0,0,0.46)';
+  ctx.beginPath();
+  ctx.ellipse(0, 8, 15, 6.5, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.scale(facingRight ? -1 : 1, 1);
+  ctx.rotate(lean);
+  const h = 42;
+  const w = h * (img.naturalWidth / img.naturalHeight);
+  ctx.drawImage(img, -w / 2, -h + 12 - bob, w, h);
+  ctx.restore();
+}
+
 export function drawPlayerModel(ctx: CanvasRenderingContext2D, p: PlayerEntity): void {
+  const realPlayer = getRealisticAsset('player');
+  if (realPlayer) {
+    const realWalk = getRealisticAsset('playerWalk');
+    const hasArmor = p.equipment.chestArmor !== null && (p.equipment.chestArmor.durability ?? 0) > 0;
+    const facingLeft = Math.cos(p.facingAngle) < 0;
+    const useWalk = p.isMoving && realWalk && Math.sin(p.walkPhase) > 0;
+    const img = useWalk && realWalk ? realWalk : realPlayer;
+    const now = typeof performance !== 'undefined' ? performance.now() * 0.001 : 0;
+    const bob = p.isMoving ? Math.abs(Math.sin(p.walkPhase * 2)) * 4.2 : Math.sin(now * 2.5) * 1.1;
+    const lean = p.slashAnimSec > 0 ? 0.16 : p.isMoving ? Math.sin(p.walkPhase) * 0.07 : 0;
+    const ringCol = p.poison ? '#58e372' : hasArmor ? '#7ff3ff' : '#ef5044';
+
+    ctx.save();
+    ctx.translate(p.x, p.y);
+    // Ground shadow
+    const shScale = p.isMoving ? 1 - Math.abs(Math.sin(p.walkPhase)) * 0.12 : 1;
+    ctx.fillStyle = 'rgba(0,0,0,0.54)';
+    ctx.beginPath();
+    ctx.ellipse(0, 11, 18 * shScale, 7.5 * shScale, 0, 0, Math.PI * 2);
+    ctx.fill();
+    // Subtle status ring
+    ctx.strokeStyle = ringCol;
+    ctx.globalAlpha = p.poison ? 0.85 : 0.56;
+    ctx.lineWidth = p.poison ? 2.6 : 1.8;
+    ctx.beginPath();
+    ctx.ellipse(0, 11, 20, 8.5, 0, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+
+    ctx.scale(facingLeft ? -1 : 1, 1);
+    ctx.rotate(lean);
+    const h = p.isSleeping ? 52 : 68;
+    const w = h * (img.naturalWidth / img.naturalHeight);
+    try {
+      if (p.hitFlashSec > 0 && 'filter' in ctx) ctx.filter = 'brightness(1.9) saturate(0.5)';
+      else if (p.poison && 'filter' in ctx) ctx.filter = 'hue-rotate(65deg) saturate(1.35)';
+    } catch {
+      // Safari-safe fallback
+    }
+    ctx.drawImage(img, -w / 2, -h + 15 - bob, w, h);
+    try {
+      if ('filter' in ctx) ctx.filter = 'none';
+    } catch {
+      // ignore
+    }
+    ctx.restore();
+    return;
+  }
   const hasArmor = p.equipment.chestArmor !== null && (p.equipment.chestArmor.durability ?? 0) > 0;
   const mainItem = getActiveMainHandItem(p);
   const heldTool =
@@ -346,6 +485,49 @@ export function drawPlayerModel(ctx: CanvasRenderingContext2D, p: PlayerEntity):
  * Draws an articulated top-down shambling Zombie model (hunched body, torn clothes, outstretched clawed arms, glowing red eyes).
  */
 export function drawZombieModel(ctx: CanvasRenderingContext2D, z: ZombieEntity): void {
+  const realZombie = getRealisticAsset('zombie');
+  if (realZombie) {
+    const facingLeft = Math.cos(z.facingAngle) < 0;
+    const step = Math.sin(z.walkPhase * 1.25);
+    const bob = Math.abs(step) * 3.8 + (z.lungeAnimSec > 0 ? 5 : 0);
+    const lurch = step * 0.09;
+    const sx = 1 + Math.abs(step) * 0.04;
+    const sy = 1 - Math.abs(step) * 0.04;
+
+    ctx.save();
+    ctx.translate(z.x, z.y);
+    ctx.fillStyle = 'rgba(0,0,0,0.52)';
+    ctx.beginPath();
+    ctx.ellipse(0, 11, 16 * sx, 7, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.save();
+    ctx.scale((facingLeft ? -1 : 1) * sx, sy);
+    ctx.rotate(lurch);
+    const h = 64;
+    const w = h * (realZombie.naturalWidth / realZombie.naturalHeight);
+    try {
+      if (z.hitFlashSec > 0 && 'filter' in ctx) ctx.filter = 'brightness(2.2) saturate(0.35)';
+    } catch {
+      // Safari-safe
+    }
+    ctx.drawImage(realZombie, -w / 2, -h + 14 - bob, w, h);
+    try {
+      if ('filter' in ctx) ctx.filter = 'none';
+    } catch {
+      // ignore
+    }
+    ctx.restore();
+
+    if (z.hp < z.maxHp) {
+      ctx.fillStyle = 'rgba(0,0,0,0.82)';
+      ctx.fillRect(-17, -56, 34, 4.5);
+      ctx.fillStyle = '#ef5044';
+      ctx.fillRect(-17, -56, 34 * Math.max(0, z.hp / z.maxHp), 4.5);
+    }
+    ctx.restore();
+    return;
+  }
   ctx.save();
   ctx.translate(z.x, z.y);
 
