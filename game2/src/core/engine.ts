@@ -538,6 +538,7 @@ export function createNewGame2State(customSeed?: string, mode: 'solo' | 'coop' =
       x: safeHouse.x + safeHouse.w / 2,
       y: safeHouse.y + safeHouse.h / 2 + 24,
       facingAngle: Math.PI / 2,
+      walkAngle: Math.PI / 2,
       walkPhase: 0,
       isMoving: false,
       hp: cfg.player.maxHp,
@@ -2121,6 +2122,7 @@ export function stepGame2(
       mx /= len;
       my /= len;
       const speedPx = p.agility * state.tileSize * 0.36;
+      p.walkAngle = Math.atan2(my, mx);
       const moved = moveWithSlide(state, p.x, p.y, mx * speedPx * dt, my * speedPx * dt, PLAYER_RADIUS, false);
       p.x = moved.x;
       p.y = moved.y;

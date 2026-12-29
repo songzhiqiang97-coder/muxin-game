@@ -174,6 +174,7 @@ function validateAndSanitizeV6Run(run: Game2State | null | undefined): Game2Stat
   if (typeof run.coopSkipReadyCount !== 'number') run.coopSkipReadyCount = 0;
   if (typeof run.growlCooldownSec !== 'number') run.growlCooldownSec = 4;
   if (typeof run.player.skipNightConfirmed !== 'boolean') run.player.skipNightConfirmed = false;
+  if (typeof run.player.walkAngle !== 'number') run.player.walkAngle = run.player.facingAngle;
   if (typeof run.player.lastStepCycle !== 'number') run.player.lastStepCycle = 0;
   if (typeof run.lastHouseLootDay !== 'number') run.lastHouseLootDay = run.day;
   return run;
