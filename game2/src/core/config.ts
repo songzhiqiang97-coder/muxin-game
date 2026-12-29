@@ -1,7 +1,7 @@
 import type { Game2Config, Game2LiveCheat } from './types';
 
 export const GAME2_CONFIG_VERSION = 1;
-export const GAME2_DISPLAY_VERSION = '末日孤村v1.3';
+export const GAME2_DISPLAY_VERSION = '末日孤村v1.4';
 const TUNER_URL = 'http://127.0.0.1:5176/sync';
 
 export function createDefaultGame2Config(): Game2Config {

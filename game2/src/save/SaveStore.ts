@@ -1,3 +1,4 @@
+import { createInitialMainQuest, evaluateMainQuestProgress } from '../core/quests';
 import type { Game2State } from '../core/types';
 
 export const AUTO_SAVE_SLOT_COUNT = 2;
@@ -158,6 +159,10 @@ function validateAndSanitizeV6Run(run: Game2State | null | undefined): Game2Stat
     ];
   }
   if (typeof run.safeHouse.reinforced !== 'boolean') run.safeHouse.reinforced = false;
+  if (!run.mainQuest || typeof run.mainQuest.stageIndex !== 'number') {
+    run.mainQuest = createInitialMainQuest();
+    evaluateMainQuestProgress(run);
+  }
   if (typeof run.coopSkipReadyCount !== 'number') run.coopSkipReadyCount = 0;
   if (typeof run.growlCooldownSec !== 'number') run.growlCooldownSec = 4;
   if (typeof run.player.skipNightConfirmed !== 'boolean') run.player.skipNightConfirmed = false;

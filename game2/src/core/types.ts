@@ -367,6 +367,12 @@ export interface Game2LiveCheat {
   value?: number;
 }
 
+export interface MainQuestProgress {
+  questId: 'reinforce_gate';
+  stageIndex: number; // 0..5 = active stage; 6 = all completed
+  completed: boolean;
+}
+
 export interface Game2State {
   version: number;
   mode: 'solo' | 'coop';
@@ -385,6 +391,7 @@ export interface Game2State {
   houses: VillageHouse[];
   workbenches: PlacedWorkbench[];
   remotePlayers: RemotePlayerState[];
+  mainQuest: MainQuestProgress;
   lastHouseLootDay: number;
   obstacles: WorldObstacle[];
   zombies: ZombieEntity[];

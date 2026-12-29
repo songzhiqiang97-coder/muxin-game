@@ -71,6 +71,12 @@ import {
   getWorkbenchTierForItem,
   ITEM_META,
 } from '../core/items';
+import {
+  getCurrentMainQuestStage,
+  MAIN_QUEST_TITLE,
+  mergeSharedMainQuestStage,
+  REINFORCE_GATE_STAGES,
+} from '../core/quests';
 import type { Game2State, ItemStack, PlacedWorkbench, RemotePlayerState } from '../core/types';
 import {
   AUTO_SAVE_INTERVAL_SEC,
@@ -153,6 +159,9 @@ export class DoomsdayApp {
 
   private dragSource: ExtendedSlotAddress | null = null;
   private lastWorldOverlayKey = '';
+  private questCollapsed = false;
+  private lastQuestUiKey = '';
+  private lastSyncedGuestQuestStage = 0;
   private toastText = '';
   private toastTimer: number | null = null;
 
@@ -602,6 +611,9 @@ export class DoomsdayApp {
         s.safeHouse.durability = tick.doorDurability;
         s.safeHouse.maxDurability = tick.doorMaxDurability;
         s.safeHouse.reinforced = tick.doorReinforced;
+        if (typeof tick.mainQuestStage === 'number') {
+          mergeSharedMainQuestStage(s, tick.mainQuestStage);
+        }
         if (!this.chestOpen) {
           s.safeHouse.chest = tick.chest;
         }
@@ -685,6 +697,10 @@ export class DoomsdayApp {
         if (role !== 'host') return;
         this.state.safeHouse.reinforced = true;
         this.state.safeHouse.drainAccumSec = 0;
+      },
+      onGuestQuestStage: (stageIndex: number) => {
+        if (role !== 'host') return;
+        mergeSharedMainQuestStage(this.state, stageIndex);
       },
       onGuestChestSync: (chest: Array<ItemStack | null>) => {
         if (role !== 'host') return;
@@ -792,6 +808,7 @@ export class DoomsdayApp {
             <button id="g2ResetBtn" class="g2-btn" type="button">🔄 重开</button>
           </div>
         </div>
+        <div class="g2-quest-box" id="g2QuestBox" style="display:none"></div>
         <div id="g2ToastSlot"></div>
         <div class="g2-world-overlay" id="g2WorldOverlay"></div>
         <div class="g2-bottom-hud" id="g2BottomHud"></div>
@@ -1207,6 +1224,11 @@ export class DoomsdayApp {
         }
       }
 
+      if (this.isCoopGuest() && this.state.mainQuest && this.state.mainQuest.stageIndex > this.lastSyncedGuestQuestStage) {
+        this.lastSyncedGuestQuestStage = this.state.mainQuest.stageIndex;
+        this.coopSession!.sendGuestQuestStage(this.lastSyncedGuestQuestStage);
+      }
+
       this.flushPendingSounds();
 
       // 10-minute rolling Auto-Save (BOTH Solo AND Co-op Host!)
@@ -1525,6 +1547,7 @@ export class DoomsdayApp {
 
   private syncHud(): void {
     const topbar = this.root.querySelector<HTMLElement>('#g2Topbar');
+    const questBox = this.root.querySelector<HTMLElement>('#g2QuestBox');
     const bottomHud = this.root.querySelector<HTMLElement>('#g2BottomHud');
     const toastSlot = this.root.querySelector<HTMLElement>('#g2ToastSlot');
 
@@ -1534,8 +1557,61 @@ export class DoomsdayApp {
 
     if (this.screenMode !== 'playing') {
       if (topbar) topbar.style.display = 'none';
+      if (questBox) questBox.style.display = 'none';
       if (bottomHud) bottomHud.innerHTML = '';
+      this.lastQuestUiKey = '';
       return;
+    }
+
+    if (questBox) {
+      const q = this.state.mainQuest;
+      const total = REINFORCE_GATE_STAGES.length;
+      const stageIdx = q?.stageIndex ?? 0;
+      const done = Boolean(q?.completed);
+      const qKey = `${stageIdx}|${done}|${this.questCollapsed}`;
+      questBox.style.display = 'block';
+      questBox.classList.toggle('completed', done);
+
+      if (qKey !== this.lastQuestUiKey) {
+        this.lastQuestUiKey = qKey;
+        const cur = q ? getCurrentMainQuestStage(q) : REINFORCE_GATE_STAGES[0];
+        const dotsHtml = REINFORCE_GATE_STAGES.map((_, idx) => {
+          const cls = idx < stageIdx ? 'done' : idx === stageIdx && !done ? 'active' : '';
+          return `<span class="g2-quest-dot ${cls}"></span>`;
+        }).join('');
+
+        const stepText = done ? `${total}/${total}` : `${Math.min(total, stageIdx + 1)}/${total}`;
+        const bodyHtml = this.questCollapsed
+          ? ''
+          : done
+          ? `
+              <div class="g2-quest-body">
+                <div class="g2-quest-stage">✅ 已完成全部阶段</div>
+                <div class="g2-quest-hint">安全区大门已钢铁加固，不再随时间降低耐久！</div>
+                <div class="g2-quest-dots">${dotsHtml}</div>
+              </div>
+            `
+          : `
+              <div class="g2-quest-body">
+                <div class="g2-quest-stage">阶段 ${cur!.stageNumber}：${cur!.title}</div>
+                <div class="g2-quest-hint">提示：${cur!.hint}</div>
+                <div class="g2-quest-dots">${dotsHtml}</div>
+              </div>
+            `;
+
+        questBox.innerHTML = `
+          <div class="g2-quest-head" id="g2QuestToggle" title="点击收起或展开主线任务">
+            <span class="g2-quest-title">${done ? '✅' : '📜'} 主线：${MAIN_QUEST_TITLE}</span>
+            <span class="g2-quest-step-badge">${stepText} ${this.questCollapsed ? '▸' : '▾'}</span>
+          </div>
+          ${bodyHtml}
+        `;
+        questBox.querySelector('#g2QuestToggle')?.addEventListener('click', (e) => {
+          e.stopPropagation();
+          this.questCollapsed = !this.questCollapsed;
+          this.syncHud();
+        });
+      }
     }
 
     const s = this.state;

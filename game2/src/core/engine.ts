@@ -20,6 +20,7 @@ import {
   ITEM_META,
 } from './items';
 import { findZombiePath } from './pathfinding';
+import { createInitialMainQuest, evaluateMainQuestProgress, MAIN_QUEST_TITLE } from './quests';
 import type {
   Game2LiveCheat,
   Game2State,
@@ -552,6 +553,7 @@ export function createNewGame2State(customSeed?: string, mode: 'solo' | 'coop' =
     houses,
     workbenches: [],
     remotePlayers: [],
+    mainQuest: createInitialMainQuest(),
     lastHouseLootDay: 1,
     obstacles,
     zombies: [],
@@ -1376,6 +1378,7 @@ export function claimCraftingGridOutput(
     `${evalRes.kind === 'repair' ? '修复' : '合成'} ${ITEM_META[out.itemId].name}${suffix}`,
     '#facc15'
   );
+  syncMainQuestState(state);
   return { ok: true };
 }
 
@@ -1425,6 +1428,7 @@ export function placeActiveWorkbench(state: Game2State): { ok: boolean; message?
     p.hotbar[p.selectedHotbarIndex] = null;
     emitSound(state, 'door_repair');
     addWorldFloat(state, wx, wy - 20, `放置 ${ITEM_META[main.itemId].name}`, '#4ade80');
+    syncMainQuestState(state);
     return { ok: true };
   }
 
@@ -1687,6 +1691,7 @@ export function reinforceSafeHouseDoor(state: Game2State): { ok: boolean; messag
   emitSound(state, 'door_repair');
   addWorldFloat(state, sh.doorX, sh.doorY - 18, '🛡️ 大门已钢铁加固！(免疫自然损耗)', '#38bdf8');
   addSurvivalLog(state, '🛡️ 你用铁锤和 20 份铁加固了安全区大门，房门不再随时间损失耐久！', 'system');
+  syncMainQuestState(state);
 
   if (main.durability <= 0) {
     state.player.hotbar[state.player.selectedHotbarIndex] = null;
@@ -1817,6 +1822,20 @@ export function applyGame2LiveCheat(state: Game2State, cmd: Game2LiveCheat): voi
       state.safeHouse.durability = state.safeHouse.maxDurability;
       break;
   }
+}
+
+export function syncMainQuestState(state: Game2State): boolean {
+  const res = evaluateMainQuestProgress(state);
+  if (!res.advanced) return false;
+  if (res.questJustCompleted) {
+    addWorldFloat(state, state.player.x, state.player.y - 48, `🎉 主线完成：${MAIN_QUEST_TITLE}！`, '#4ade80');
+    addSurvivalLog(state, `🎉 主线任务「${MAIN_QUEST_TITLE}」全部 6 个阶段已完成！`, 'system');
+  } else {
+    const lastTitle = res.completedStageTitles[res.completedStageTitles.length - 1];
+    addWorldFloat(state, state.player.x, state.player.y - 48, `📜 完成：${lastTitle}`, '#fde047');
+    addSurvivalLog(state, `📜 主线「${MAIN_QUEST_TITLE}」达成阶段：${res.completedStageTitles.join(' → ')}`, 'system');
+  }
+  return true;
 }
 
 export interface StepGame2Options {
@@ -2178,6 +2197,10 @@ export function stepGame2(
     f.y -= 26 * dt;
   }
   state.floats = state.floats.filter((f) => f.ageSec < f.maxAgeSec);
+
+  if (state.status === 'playing') {
+    syncMainQuestState(state);
+  }
 }
 
 /**
