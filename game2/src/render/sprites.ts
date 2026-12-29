@@ -329,7 +329,7 @@ export function drawPlayerModel(ctx: CanvasRenderingContext2D, p: PlayerEntity):
   if (realPlayer) {
     const realWalk = getRealisticAsset('playerWalk');
     const hasArmor = p.equipment.chestArmor !== null && (p.equipment.chestArmor.durability ?? 0) > 0;
-    const bodyAngle = p.isMoving ? p.walkAngle : p.facingAngle;
+    const facingLeft = Math.cos(p.facingAngle) < 0;
     const useWalk = p.isMoving && realWalk && Math.sin(p.walkPhase) > 0;
     const img = useWalk && realWalk ? realWalk : realPlayer;
     const now = typeof performance !== 'undefined' ? performance.now() * 0.001 : 0;
@@ -354,9 +354,7 @@ export function drawPlayerModel(ctx: CanvasRenderingContext2D, p: PlayerEntity):
     ctx.stroke();
     ctx.globalAlpha = 1;
 
-    // The realistic character artwork faces down by default. Rotate it to
-    // the full movement/aim angle so all eight walking directions are visible.
-    ctx.rotate(bodyAngle - Math.PI / 2);
+    ctx.scale(facingLeft ? -1 : 1, 1);
     ctx.rotate(lean);
     const h = p.isSleeping ? 52 : 68;
     const w = h * (img.naturalWidth / img.naturalHeight);
@@ -424,7 +422,7 @@ export function drawPlayerModel(ctx: CanvasRenderingContext2D, p: PlayerEntity):
   ctx.ellipse(0, 5, 16, 12, 0, 0, Math.PI * 2);
   ctx.fill();
 
-  ctx.rotate(p.isMoving ? p.walkAngle : p.facingAngle);
+  ctx.rotate(p.facingAngle);
 
   const stride = p.isMoving ? Math.sin(p.walkPhase) * 5.5 : 0;
 

@@ -145,7 +145,6 @@ export interface PlayerEntity {
   x: number;
   y: number;
   facingAngle: number;
-  walkAngle: number;
   walkPhase: number;
   isMoving: boolean;
   hp: number;
