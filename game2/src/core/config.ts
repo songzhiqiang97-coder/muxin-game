@@ -34,9 +34,10 @@ export function createDefaultGame2Config(): Game2Config {
       attackIntervalSec: 1.15,
       viewRadiusTiles: 5,
       spawnMinDistTiles: 10, // Spawns strictly > 10 tiles away from player
+      hearingRadiusTiles: 3, // Hearing radius 3 tiles ignoring walls/obstacles!
       dayAggroTiles: 10,
       nightAggroMult: 2,
-      daySpawnIntervalSec: 3.75, // 2x faster than v2 (7.5s -> 3.75s)
+      daySpawnIntervalSec: 3.75,
       nightSpawnRateMult: 2,
       maxAlive: 36,
       dayDurationSec: 600, // 10 minutes
@@ -46,7 +47,7 @@ export function createDefaultGame2Config(): Game2Config {
     armor: {
       whiteDef: 10,
       whiteMaxDurability: 10,
-      dropChancePct: 3,
+      dropChancePct: 2.5, // Adjusted from 3.0% -> 2.5% (+0.5% iron)
       dropMinDurPct: 20,
       dropMaxDurPct: 50,
       synthBonusMult: 1.25,
@@ -61,8 +62,9 @@ export function createDefaultGame2Config(): Game2Config {
       pickaxeAtk: 1,
       pickaxeMaxDurability: 20,
       hammerAtk: 1,
-      hammerMaxDurability: 40,
+      hammerMaxDurability: 20, // Wood Hammer default durability = 20 (Stone=40, Iron=60)
       hammerRepairDurCost: 2,
+      ironHammerReinforceDurCost: 5,
       dropChancePct: 2,
       dropMinDurPct: 20,
       dropMaxDurPct: 50,
@@ -71,13 +73,18 @@ export function createDefaultGame2Config(): Game2Config {
     material: {
       woodDropPct: 10,
       stoneDropPct: 10,
+      ironDropPct: 0.5, // 0.5% zombie iron drop!
       maxStack: 20,
       repairDoorWoodCost: 10,
       repairDoorStoneCost: 10,
+      reinforceDoorIronCost: 20,
+      reinforcedRepairExtraIronCost: 5,
       treeChopHits: 3,
       treeWoodYield: 10,
       rockMineHits: 5,
       rockStoneYield: 10,
+      carBreakHits: 8,
+      carIronYield: 3,
       kitchenLootPct: 10,
       bedroomGearPct: 10,
       bedroomHammerPct: 1,

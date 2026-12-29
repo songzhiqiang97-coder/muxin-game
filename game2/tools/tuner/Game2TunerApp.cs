@@ -41,6 +41,7 @@ namespace Game2Tuner
         public double attackIntervalSec = 1.15;
         public double viewRadiusTiles = 5;
         public double spawnMinDistTiles = 10;
+        public double hearingRadiusTiles = 3;
         public double dayAggroTiles = 10;
         public double nightAggroMult = 2;
         public double daySpawnIntervalSec = 3.75;
@@ -55,7 +56,7 @@ namespace Game2Tuner
     {
         public double whiteDef = 10;
         public int whiteMaxDurability = 10;
-        public double dropChancePct = 3;
+        public double dropChancePct = 2.5;
         public double dropMinDurPct = 20;
         public double dropMaxDurPct = 50;
         public double synthBonusMult = 1.25;
@@ -72,8 +73,9 @@ namespace Game2Tuner
         public double pickaxeAtk = 1;
         public int pickaxeMaxDurability = 20;
         public double hammerAtk = 1;
-        public int hammerMaxDurability = 40;
+        public int hammerMaxDurability = 20;
         public int hammerRepairDurCost = 2;
+        public int ironHammerReinforceDurCost = 5;
         public double dropChancePct = 2;
         public double dropMinDurPct = 20;
         public double dropMaxDurPct = 50;
@@ -84,13 +86,18 @@ namespace Game2Tuner
     {
         public double woodDropPct = 10;
         public double stoneDropPct = 10;
+        public double ironDropPct = 0.5;
         public int maxStack = 20;
         public int repairDoorWoodCost = 10;
         public int repairDoorStoneCost = 10;
+        public int reinforceDoorIronCost = 20;
+        public int reinforcedRepairExtraIronCost = 5;
         public int treeChopHits = 3;
         public int treeWoodYield = 10;
         public int rockMineHits = 5;
         public int rockStoneYield = 10;
+        public int carBreakHits = 8;
+        public int carIronYield = 3;
         public double kitchenLootPct = 10;
         public double bedroomGearPct = 10;
         public double bedroomHammerPct = 1;
@@ -266,6 +273,7 @@ namespace Game2Tuner
                 Tuple.Create("z.attackIntervalSec", "丧尸攻击间隔(秒)", 0.2m, 10m, 0.1m, 2),
                 Tuple.Create("z.viewRadiusTiles", "玩家视野参考半径(格)", 2m, 20m, 1m, 1),
                 Tuple.Create("z.spawnMinDistTiles", "丧尸最小刷新距离(格)", 5m, 30m, 1m, 1),
+                Tuple.Create("z.hearingRadiusTiles", "丧尸无视障碍听力半径(格)", 0m, 15m, 0.5m, 1),
                 Tuple.Create("z.dayAggroTiles", "白天索敌范围(格)", 2m, 40m, 1m, 1),
                 Tuple.Create("z.nightAggroMult", "夜晚索敌倍率", 1m, 5m, 0.5m, 1),
                 Tuple.Create("z.daySpawnIntervalSec", "白天刷新间隔(秒)", 0.5m, 120m, 0.25m, 2),
@@ -296,9 +304,10 @@ namespace Game2Tuner
                 Tuple.Create("w.axeMaxDurability", "木斧满耐久", 1m, 500m, 1m, 0),
                 Tuple.Create("w.pickaxeAtk", "木镐攻击力", 0m, 200m, 1m, 0),
                 Tuple.Create("w.pickaxeMaxDurability", "木镐满耐久", 1m, 500m, 1m, 0),
-                Tuple.Create("w.hammerAtk", "锤子攻击力", 0m, 200m, 1m, 0),
-                Tuple.Create("w.hammerMaxDurability", "锤子满耐久", 1m, 500m, 1m, 0),
+                Tuple.Create("w.hammerAtk", "木锤攻击力(石2×/铁3×)", 0m, 200m, 1m, 0),
+                Tuple.Create("w.hammerMaxDurability", "木锤满耐久(石2×/铁3×)", 1m, 500m, 1m, 0),
                 Tuple.Create("w.hammerRepairDurCost", "修门消耗锤子耐久", 1m, 20m, 1m, 0),
+                Tuple.Create("w.ironHammerReinforceDurCost", "加固大门消耗铁锤耐久", 1m, 60m, 1m, 0),
                 Tuple.Create("w.dropChancePct", "丧尸掉落小刀概率(%)", 0m, 100m, 1m, 1),
                 Tuple.Create("w.dropMinDurPct", "掉落最低耐久(%)", 1m, 100m, 5m, 0),
                 Tuple.Create("w.dropMaxDurPct", "掉落最高耐久(%)", 1m, 100m, 5m, 0),
@@ -309,13 +318,18 @@ namespace Game2Tuner
             {
                 Tuple.Create("m.woodDropPct", "丧尸掉落木材(%)", 0m, 100m, 1m, 1),
                 Tuple.Create("m.stoneDropPct", "丧尸掉落石头(%)", 0m, 100m, 1m, 1),
+                Tuple.Create("m.ironDropPct", "丧尸掉落铁材(%)", 0m, 100m, 0.5m, 1),
                 Tuple.Create("m.maxStack", "单格最大堆叠数", 1m, 999m, 5m, 0),
                 Tuple.Create("m.repairDoorWoodCost", "修门消耗木材数", 0m, 200m, 1m, 0),
                 Tuple.Create("m.repairDoorStoneCost", "修门消耗石头数", 0m, 200m, 1m, 0),
+                Tuple.Create("m.reinforceDoorIronCost", "加固大门消耗铁材数", 1m, 200m, 1m, 0),
+                Tuple.Create("m.reinforcedRepairExtraIronCost", "修加固门额外消耗铁数", 0m, 100m, 1m, 0),
                 Tuple.Create("m.treeChopHits", "砍倒一棵树所需次数", 1m, 20m, 1m, 0),
                 Tuple.Create("m.treeWoodYield", "每棵树掉落木材数", 1m, 100m, 1m, 0),
                 Tuple.Create("m.rockMineHits", "挖碎石头所需次数", 1m, 20m, 1m, 0),
                 Tuple.Create("m.rockStoneYield", "每个石头掉落石头数", 1m, 100m, 1m, 0),
+                Tuple.Create("m.carBreakHits", "拆毁废车所需锤击次数", 1m, 40m, 1m, 0),
+                Tuple.Create("m.carIronYield", "每辆废车掉落铁材数", 1m, 50m, 1m, 0),
                 Tuple.Create("m.kitchenLootPct", "民房厨房每日刷新(%)", 0m, 100m, 1m, 1),
                 Tuple.Create("m.bedroomGearPct", "民房卧室装备/工具(%)", 0m, 100m, 1m, 1),
                 Tuple.Create("m.bedroomHammerPct", "民房卧室锤子刷新(%)", 0m, 100m, 0.5m, 1),
@@ -488,6 +502,7 @@ namespace Game2Tuner
             SetVal("z.attackIntervalSec", _cfg.zombie.attackIntervalSec);
             SetVal("z.viewRadiusTiles", _cfg.zombie.viewRadiusTiles);
             SetVal("z.spawnMinDistTiles", _cfg.zombie.spawnMinDistTiles);
+            SetVal("z.hearingRadiusTiles", _cfg.zombie.hearingRadiusTiles);
             SetVal("z.dayAggroTiles", _cfg.zombie.dayAggroTiles);
             SetVal("z.nightAggroMult", _cfg.zombie.nightAggroMult);
             SetVal("z.daySpawnIntervalSec", _cfg.zombie.daySpawnIntervalSec);
@@ -515,6 +530,7 @@ namespace Game2Tuner
             SetVal("w.hammerAtk", _cfg.weapon.hammerAtk);
             SetVal("w.hammerMaxDurability", _cfg.weapon.hammerMaxDurability);
             SetVal("w.hammerRepairDurCost", _cfg.weapon.hammerRepairDurCost);
+            SetVal("w.ironHammerReinforceDurCost", _cfg.weapon.ironHammerReinforceDurCost);
             SetVal("w.dropChancePct", _cfg.weapon.dropChancePct);
             SetVal("w.dropMinDurPct", _cfg.weapon.dropMinDurPct);
             SetVal("w.dropMaxDurPct", _cfg.weapon.dropMaxDurPct);
@@ -522,13 +538,18 @@ namespace Game2Tuner
 
             SetVal("m.woodDropPct", _cfg.material.woodDropPct);
             SetVal("m.stoneDropPct", _cfg.material.stoneDropPct);
+            SetVal("m.ironDropPct", _cfg.material.ironDropPct);
             SetVal("m.maxStack", _cfg.material.maxStack);
             SetVal("m.repairDoorWoodCost", _cfg.material.repairDoorWoodCost);
             SetVal("m.repairDoorStoneCost", _cfg.material.repairDoorStoneCost);
+            SetVal("m.reinforceDoorIronCost", _cfg.material.reinforceDoorIronCost);
+            SetVal("m.reinforcedRepairExtraIronCost", _cfg.material.reinforcedRepairExtraIronCost);
             SetVal("m.treeChopHits", _cfg.material.treeChopHits);
             SetVal("m.treeWoodYield", _cfg.material.treeWoodYield);
             SetVal("m.rockMineHits", _cfg.material.rockMineHits);
             SetVal("m.rockStoneYield", _cfg.material.rockStoneYield);
+            SetVal("m.carBreakHits", _cfg.material.carBreakHits);
+            SetVal("m.carIronYield", _cfg.material.carIronYield);
             SetVal("m.kitchenLootPct", _cfg.material.kitchenLootPct);
             SetVal("m.bedroomGearPct", _cfg.material.bedroomGearPct);
             SetVal("m.bedroomHammerPct", _cfg.material.bedroomHammerPct);
@@ -557,7 +578,7 @@ namespace Game2Tuner
             if (_lblDropSum == null || !_fields.ContainsKey("med.antidoteDropPct")) return;
             double totalDrop =
                 GetVal("f.riceDropPct") + GetVal("f.flourDropPct") +
-                GetVal("m.woodDropPct") + GetVal("m.stoneDropPct") +
+                GetVal("m.woodDropPct") + GetVal("m.stoneDropPct") + GetVal("m.ironDropPct") +
                 GetVal("wa.waterDropPct") + GetVal("a.dropChancePct") +
                 GetVal("w.dropChancePct") + GetVal("med.bandageDropPct") + GetVal("med.antidoteDropPct");
             double noDrop = Math.Max(0, 100.0 - totalDrop);
@@ -593,6 +614,7 @@ namespace Game2Tuner
             _cfg.zombie.attackIntervalSec = GetVal("z.attackIntervalSec");
             _cfg.zombie.viewRadiusTiles = GetVal("z.viewRadiusTiles");
             _cfg.zombie.spawnMinDistTiles = GetVal("z.spawnMinDistTiles");
+            _cfg.zombie.hearingRadiusTiles = GetVal("z.hearingRadiusTiles");
             _cfg.zombie.dayAggroTiles = GetVal("z.dayAggroTiles");
             _cfg.zombie.nightAggroMult = GetVal("z.nightAggroMult");
             _cfg.zombie.daySpawnIntervalSec = GetVal("z.daySpawnIntervalSec");
@@ -620,6 +642,7 @@ namespace Game2Tuner
             _cfg.weapon.hammerAtk = GetVal("w.hammerAtk");
             _cfg.weapon.hammerMaxDurability = (int)GetVal("w.hammerMaxDurability");
             _cfg.weapon.hammerRepairDurCost = (int)GetVal("w.hammerRepairDurCost");
+            _cfg.weapon.ironHammerReinforceDurCost = (int)GetVal("w.ironHammerReinforceDurCost");
             _cfg.weapon.dropChancePct = GetVal("w.dropChancePct");
             _cfg.weapon.dropMinDurPct = GetVal("w.dropMinDurPct");
             _cfg.weapon.dropMaxDurPct = GetVal("w.dropMaxDurPct");
@@ -627,13 +650,18 @@ namespace Game2Tuner
 
             _cfg.material.woodDropPct = GetVal("m.woodDropPct");
             _cfg.material.stoneDropPct = GetVal("m.stoneDropPct");
+            _cfg.material.ironDropPct = GetVal("m.ironDropPct");
             _cfg.material.maxStack = (int)GetVal("m.maxStack");
             _cfg.material.repairDoorWoodCost = (int)GetVal("m.repairDoorWoodCost");
             _cfg.material.repairDoorStoneCost = (int)GetVal("m.repairDoorStoneCost");
+            _cfg.material.reinforceDoorIronCost = (int)GetVal("m.reinforceDoorIronCost");
+            _cfg.material.reinforcedRepairExtraIronCost = (int)GetVal("m.reinforcedRepairExtraIronCost");
             _cfg.material.treeChopHits = (int)GetVal("m.treeChopHits");
             _cfg.material.treeWoodYield = (int)GetVal("m.treeWoodYield");
             _cfg.material.rockMineHits = (int)GetVal("m.rockMineHits");
             _cfg.material.rockStoneYield = (int)GetVal("m.rockStoneYield");
+            _cfg.material.carBreakHits = (int)GetVal("m.carBreakHits");
+            _cfg.material.carIronYield = (int)GetVal("m.carIronYield");
             _cfg.material.kitchenLootPct = GetVal("m.kitchenLootPct");
             _cfg.material.bedroomGearPct = GetVal("m.bedroomGearPct");
             _cfg.material.bedroomHammerPct = GetVal("m.bedroomHammerPct");

@@ -2,7 +2,14 @@ import { getGame2Config } from '../core/config';
 import { hasWallLineOfSight, isNightTime } from '../core/engine';
 import { getActiveMainHandItem } from '../core/items';
 import type { Game2State, HouseRoom, SafeHouseState, VillageHouse } from '../core/types';
-import { drawCompanionDog, drawPlayerModel, drawZombieModel, getItemTextureImage, getRealisticAsset } from './sprites';
+import {
+  drawCompanionDog,
+  drawPlayerModel,
+  drawRemotePlayerModel,
+  drawZombieModel,
+  getItemTextureImage,
+  getRealisticAsset,
+} from './sprites';
 
 let _groundPat: CanvasPattern | null = null;
 let _brickPat: CanvasPattern | null = null;
@@ -703,23 +710,28 @@ export function renderGame2Canvas(
   ctx.lineWidth = 3;
   ctx.strokeRect(sh.x + 3, sh.y + 3, sh.w - 6, sh.h - 6);
 
-  // Camp Bed (top-left)
-  const bx = sh.bedX - sh.bedW / 2;
-  const by = sh.bedY - sh.bedH / 2;
-  ctx.fillStyle = '#5c2d16';
-  ctx.beginPath();
-  ctx.roundRect(bx - 3, by - 3, sh.bedW + 6, sh.bedH + 6, 6);
-  ctx.fill();
-  ctx.fillStyle = '#e2e8f0';
-  ctx.beginPath();
-  ctx.roundRect(bx + 3, by + 4, 20, sh.bedH - 8, 4);
-  ctx.fill();
-  ctx.fillStyle = '#9a3412';
-  ctx.beginPath();
-  ctx.roundRect(bx + 26, by + 3, sh.bedW - 29, sh.bedH - 6, 4);
-  ctx.fill();
-  ctx.fillStyle = '#c2410c';
-  ctx.fillRect(bx + 26, by + 3, 8, sh.bedH - 6);
+  // Camp Bed(s) (1 bed in solo, 3 beds in multiplayer!)
+  const beds = sh.beds && sh.beds.length > 0
+    ? sh.beds
+    : [{ id: 'bed_0', x: sh.bedX, y: sh.bedY, w: sh.bedW, h: sh.bedH }];
+  for (const bed of beds) {
+    const bx = bed.x - bed.w / 2;
+    const by = bed.y - bed.h / 2;
+    ctx.fillStyle = '#5c2d16';
+    ctx.beginPath();
+    ctx.roundRect(bx - 3, by - 3, bed.w + 6, bed.h + 6, 6);
+    ctx.fill();
+    ctx.fillStyle = '#e2e8f0';
+    ctx.beginPath();
+    ctx.roundRect(bx + 3, by + 4, 20, bed.h - 8, 4);
+    ctx.fill();
+    ctx.fillStyle = '#9a3412';
+    ctx.beginPath();
+    ctx.roundRect(bx + 26, by + 3, bed.w - 29, bed.h - 6, 4);
+    ctx.fill();
+    ctx.fillStyle = '#c2410c';
+    ctx.fillRect(bx + 26, by + 3, 8, bed.h - 6);
+  }
 
   // Storage Chest (top-right, 10x5 = 50 slots)
   const chx = sh.chestX - sh.chestW / 2;
@@ -820,18 +832,48 @@ export function renderGame2Canvas(
     }
   }
 
-  // Safe House Front Door threshold
-  ctx.fillStyle = shIntact ? 'rgba(74, 222, 128, 0.22)' : 'rgba(239, 68, 68, 0.28)';
-  ctx.fillRect(sh.doorX - sh.doorW / 2, sh.doorY - 2, sh.doorW, 20);
-  ctx.strokeStyle = shIntact ? '#4ade80' : '#ef4444';
-  ctx.setLineDash([6, 4]);
-  ctx.lineWidth = 2;
-  ctx.strokeRect(sh.doorX - sh.doorW / 2, sh.doorY, sh.doorW, 16);
-  ctx.setLineDash([]);
+  // Safe House Front Door threshold (distinct steel-plated armor frame when reinforced!)
+  if (sh.reinforced && shIntact) {
+    const dx = sh.doorX - sh.doorW / 2;
+    const dy = sh.doorY - 2;
+    ctx.fillStyle = 'rgba(56, 189, 248, 0.24)';
+    ctx.fillRect(dx - 2, dy - 2, sh.doorW + 4, 22);
+    const steelGrad = ctx.createLinearGradient(dx, dy, dx, dy + 18);
+    steelGrad.addColorStop(0, '#94a3b8');
+    steelGrad.addColorStop(0.5, '#cbd5e1');
+    steelGrad.addColorStop(1, '#475569');
+    ctx.fillStyle = steelGrad;
+    ctx.fillRect(dx, sh.doorY, sh.doorW, 16);
+    ctx.strokeStyle = '#38bdf8';
+    ctx.lineWidth = 2.2;
+    ctx.strokeRect(dx, sh.doorY, sh.doorW, 16);
+    // Steel crossbars & bolts
+    ctx.strokeStyle = '#1e293b';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(dx + 4, sh.doorY + 8);
+    ctx.lineTo(dx + sh.doorW - 4, sh.doorY + 8);
+    ctx.stroke();
+    ctx.fillStyle = '#0f172a';
+    for (let rx = dx + 10; rx <= dx + sh.doorW - 10; rx += 18) {
+      ctx.beginPath();
+      ctx.arc(rx, sh.doorY + 4, 1.8, 0, Math.PI * 2);
+      ctx.arc(rx, sh.doorY + 12, 1.8, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  } else {
+    ctx.fillStyle = shIntact ? 'rgba(74, 222, 128, 0.22)' : 'rgba(239, 68, 68, 0.28)';
+    ctx.fillRect(sh.doorX - sh.doorW / 2, sh.doorY - 2, sh.doorW, 20);
+    ctx.strokeStyle = shIntact ? '#4ade80' : '#ef4444';
+    ctx.setLineDash([6, 4]);
+    ctx.lineWidth = 2;
+    ctx.strokeRect(sh.doorX - sh.doorW / 2, sh.doorY, sh.doorW, 16);
+    ctx.setLineDash([]);
+  }
 
-  // 3. Obstacles (solid walls, balcony railings, trees, boulders)
+  // 3. Obstacles (solid walls, balcony railings, trees, boulders, wrecked cars)
   for (const o of state.obstacles) {
-    if (o.x + o.w < camX - 40 || o.x > camX + width + 40 || o.y + o.h < camY - 40 || o.y > camY + height + 40) {
+    if (o.x + o.w < camX - 60 || o.x > camX + width + 60 || o.y + o.h < camY - 60 || o.y > camY + height + 60) {
       continue;
     }
     if (o.kind === 'wall') {
@@ -842,6 +884,36 @@ export function renderGame2Canvas(
       ctx.strokeStyle = '#334155';
       ctx.lineWidth = 1.4;
       ctx.strokeRect(o.x, o.y, o.w, o.h);
+    } else if (o.kind === 'car') {
+      const cxC = o.x + o.w / 2;
+      const wreckImg = getRealisticAsset('wreckCar');
+      ctx.save();
+      ctx.fillStyle = 'rgba(0,0,0,0.42)';
+      ctx.beginPath();
+      ctx.roundRect(o.x + 4, o.y + 6, o.w, o.h, 8);
+      ctx.fill();
+      if (wreckImg) {
+        ctx.drawImage(wreckImg, o.x - 4, o.y - 4, o.w + 8, o.h + 8);
+      } else {
+        ctx.fillStyle = '#6b4c3b';
+        ctx.strokeStyle = '#292524';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.roundRect(o.x, o.y, o.w, o.h, 7);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = '#334155';
+        ctx.fillRect(o.x + 14, o.y + 6, o.w - 30, o.h - 12);
+        ctx.fillStyle = '#78716c';
+        ctx.fillRect(o.x + 22, o.y + 9, o.w - 46, o.h - 18);
+      }
+      ctx.restore();
+      if (o.hp !== undefined && o.maxHp && o.hp < o.maxHp) {
+        ctx.fillStyle = 'rgba(0,0,0,0.8)';
+        ctx.fillRect(cxC - 22, o.y + o.h + 5, 44, 5);
+        ctx.fillStyle = '#38bdf8';
+        ctx.fillRect(cxC - 21, o.y + o.h + 6, 42 * Math.max(0, o.hp / o.maxHp), 3);
+      }
     } else if (o.kind === 'tree') {
       const cxT = o.x + o.w / 2;
       const cyT = o.y + o.h / 2;
@@ -904,6 +976,56 @@ export function renderGame2Canvas(
   ctx.stroke();
   ctx.restore();
 
+  // 4b. Placed Workbenches (Wood I / Stone II / Iron III)
+  for (const wb of state.workbenches) {
+    if (wb.x < camX - 48 || wb.x > camX + width + 48 || wb.y < camY - 48 || wb.y > camY + height + 48) continue;
+    if (!isEntityVisible(wb.x, wb.y)) continue;
+    const sz = 36;
+    const wx = wb.x - sz / 2;
+    const wy = wb.y - sz / 2;
+    const bodyFill = wb.tier === 1 ? '#92400e' : wb.tier === 2 ? '#64748b' : '#475569';
+    const topFill = wb.tier === 1 ? '#b45309' : wb.tier === 2 ? '#94a3b8' : '#cbd5e1';
+    const borderCol = wb.tier === 1 ? '#fde68a' : wb.tier === 2 ? '#e2e8f0' : '#38bdf8';
+    ctx.save();
+    ctx.fillStyle = 'rgba(0,0,0,0.4)';
+    ctx.beginPath();
+    ctx.roundRect(wx + 3, wy + 4, sz, sz, 6);
+    ctx.fill();
+    ctx.fillStyle = bodyFill;
+    ctx.strokeStyle = borderCol;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.roundRect(wx, wy, sz, sz, 6);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = topFill;
+    ctx.fillRect(wx + 4, wy + 4, sz - 8, sz - 8);
+    // Crafting grid lines on table top
+    const step = wb.tier === 3 ? (sz - 8) / 5 : (sz - 8) / 3;
+    ctx.strokeStyle = 'rgba(15, 23, 42, 0.45)';
+    ctx.lineWidth = 1;
+    const cells = wb.tier === 3 ? 5 : 3;
+    for (let i = 1; i < cells; i++) {
+      ctx.beginPath();
+      ctx.moveTo(wx + 4 + i * step, wy + 4);
+      ctx.lineTo(wx + 4 + i * step, wy + sz - 4);
+      ctx.moveTo(wx + 4, wy + 4 + i * step);
+      ctx.lineTo(wx + sz - 4, wy + 4 + i * step);
+      ctx.stroke();
+    }
+    // Tier Roman numeral badge
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
+    ctx.beginPath();
+    ctx.arc(wx + sz - 6, wy + 6, 8, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = borderCol;
+    ctx.font = 'bold 9px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(wb.tier === 1 ? 'I' : wb.tier === 2 ? 'II' : 'III', wx + sz - 6, wy + 6.5);
+    ctx.restore();
+  }
+
   // 5. Ground Loot Drops (entire active suite visible when inside; hidden behind roofs/walls otherwise!)
   for (const d of state.drops) {
     if (d.x < camX - 40 || d.x > camX + width + 40 || d.y < camY - 40 || d.y > camY + height + 40) continue;
@@ -926,6 +1048,13 @@ export function renderGame2Canvas(
     if (z.x < camX - 48 || z.x > camX + width + 48 || z.y < camY - 48 || z.y > camY + height + 48) continue;
     if (!isEntityVisible(z.x, z.y)) continue;
     drawZombieModel(ctx, z);
+  }
+
+  // 6b. Remote Co-op Teammates
+  for (const rp of state.remotePlayers) {
+    if (rp.x < camX - 48 || rp.x > camX + width + 48 || rp.y < camY - 48 || rp.y > camY + height + 48) continue;
+    if (!isEntityVisible(rp.x, rp.y)) continue;
+    drawRemotePlayerModel(ctx, rp);
   }
 
   // 7. Articulated Player Survivor Model + Melee Slash Arc VFX
@@ -1041,11 +1170,15 @@ export function renderGame2Canvas(
 
   // Safe House Door durability status label (only shown when visible)
   if (!isIndoors || inSafeHouse || hasWallLineOfSight(state, p.x, p.y, sh.doorX, sh.doorY + 4)) {
-    ctx.fillStyle = shIntact ? '#bbf7d0' : '#fecaca';
+    ctx.fillStyle = !shIntact ? '#fecaca' : sh.reinforced ? '#7dd3fc' : '#bbf7d0';
     ctx.font = 'bold 11px sans-serif';
     ctx.textAlign = 'center';
     ctx.fillText(
-      shIntact ? `房门 ${sh.durability}/${sh.maxDurability}` : '房门已破损！',
+      !shIntact
+        ? '房门已破损！'
+        : sh.reinforced
+        ? `🛡️ 已加固 ${sh.durability}/${sh.maxDurability}`
+        : `房门 ${sh.durability}/${sh.maxDurability}`,
       sh.doorX,
       sh.doorY + 30
     );
@@ -1102,5 +1235,195 @@ export function renderGame2Canvas(
     ctx.fillRect(0, 0, width, height);
   }
 
+  // 12. Top-Right Circular Minimap Radar (shows roads, Safe House, houses, cars, teammates, visible zombies)
+  drawCircularMinimap(ctx, width, state, isEntityVisible);
+
   return { camX, camY };
+}
+
+function drawCircularMinimap(
+  ctx: CanvasRenderingContext2D,
+  viewW: number,
+  state: Game2State,
+  isEntityVisible: (x: number, y: number) => boolean
+): void {
+  const radius = 64;
+  const mx = viewW - radius - 18;
+  const my = 122;
+  const T = state.tileSize;
+  const p = state.player;
+  const sh = state.safeHouse;
+  const radarTiles = 38; // shows 38 tiles in every direction around player
+  const scale = radius / (radarTiles * T);
+
+  const toMapX = (wx: number) => mx + (wx - p.x) * scale;
+  const toMapY = (wy: number) => my + (wy - p.y) * scale;
+
+  ctx.save();
+  // Outer shadow
+  ctx.fillStyle = 'rgba(0, 0, 0, 0.55)';
+  ctx.beginPath();
+  ctx.arc(mx, my + 2, radius + 5, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Clip circle interior
+  ctx.beginPath();
+  ctx.arc(mx, my, radius, 0, Math.PI * 2);
+  ctx.clip();
+
+  // Terrain base
+  ctx.fillStyle = '#151c17';
+  ctx.fillRect(mx - radius, my - radius, radius * 2, radius * 2);
+
+  // Subtle radar rings
+  ctx.strokeStyle = 'rgba(148, 163, 184, 0.13)';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.arc(mx, my, radius * 0.45, 0, Math.PI * 2);
+  ctx.arc(mx, my, radius * 0.8, 0, Math.PI * 2);
+  ctx.stroke();
+
+  // World border frame
+  const worldW = state.mapTilesW * T;
+  const worldH = state.mapTilesH * T;
+  ctx.strokeStyle = 'rgba(239, 68, 68, 0.45)';
+  ctx.lineWidth = 1.5;
+  ctx.strokeRect(toMapX(0), toMapY(0), worldW * scale, worldH * scale);
+
+  // Dirt crossroads
+  const roadCx = Math.floor(state.mapTilesW / 2) * T;
+  const roadCy = Math.floor(state.mapTilesH / 2) * T;
+  const roadW = 3 * T * scale;
+  ctx.fillStyle = 'rgba(92, 84, 72, 0.55)';
+  ctx.fillRect(toMapX(roadCx - T), toMapY(0), roadW, worldH * scale);
+  ctx.fillRect(toMapX(0), toMapY(roadCy - T), worldW * scale, roadW);
+
+  // Randomized Village Houses
+  ctx.fillStyle = '#8b6a4b';
+  for (const hs of state.houses) {
+    const hx = toMapX(hs.x);
+    const hy = toMapY(hs.y);
+    const hw = Math.max(3, hs.w * scale);
+    const hh = Math.max(3, hs.h * scale);
+    if (hx + hw < mx - radius || hx > mx + radius || hy + hh < my - radius || hy > my + radius) continue;
+    ctx.fillRect(hx, hy, hw, hh);
+  }
+
+  // Wrecked Cars (subtle steel-blue dots)
+  ctx.fillStyle = 'rgba(125, 211, 252, 0.72)';
+  for (const o of state.obstacles) {
+    if (o.kind !== 'car') continue;
+    const cxO = toMapX(o.x + o.w / 2);
+    const cyO = toMapY(o.y + o.h / 2);
+    if (Math.hypot(cxO - mx, cyO - my) > radius) continue;
+    ctx.fillRect(cxO - 1.5, cyO - 1.5, 3, 3);
+  }
+
+  // Placed Workbenches (gold squares)
+  ctx.fillStyle = '#facc15';
+  for (const wb of state.workbenches) {
+    const bx = toMapX(wb.x);
+    const by = toMapY(wb.y);
+    if (Math.hypot(bx - mx, by - my) > radius) continue;
+    ctx.fillRect(bx - 2, by - 2, 4, 4);
+  }
+
+  // Safe House (bright green square, or blue-cyan border when reinforced)
+  const shx = toMapX(sh.x);
+  const shy = toMapY(sh.y);
+  ctx.fillStyle = sh.reinforced ? '#38bdf8' : '#4ade80';
+  ctx.fillRect(shx, shy, Math.max(5, sh.w * scale), Math.max(5, sh.h * scale));
+
+  // Visible Zombies (red dots)
+  ctx.fillStyle = '#ef4444';
+  for (const z of state.zombies) {
+    if (!isEntityVisible(z.x, z.y)) continue;
+    const zx = toMapX(z.x);
+    const zy = toMapY(z.y);
+    if (Math.hypot(zx - mx, zy - my) > radius - 2) continue;
+    ctx.beginPath();
+    ctx.arc(zx, zy, 2.2, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Co-op Remote Teammates (emerald-cyan dots)
+  for (const rp of state.remotePlayers) {
+    if (!rp.alive) continue;
+    const rx = toMapX(rp.x);
+    const ry = toMapY(rp.y);
+    const dist = Math.hypot(rx - mx, ry - my);
+    const clampedX = dist > radius - 5 ? mx + ((rx - mx) / dist) * (radius - 5) : rx;
+    const clampedY = dist > radius - 5 ? my + ((ry - my) / dist) * (radius - 5) : ry;
+    ctx.fillStyle = '#34d399';
+    ctx.beginPath();
+    ctx.arc(clampedX, clampedY, 3.2, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Safe House edge beacon if Safe House is outside radar circle (so player never gets lost on 144x144 map!)
+  const shCx = toMapX(sh.x + sh.w / 2);
+  const shCy = toMapY(sh.y + sh.h / 2);
+  const shDist = Math.hypot(shCx - mx, shCy - my);
+  if (shDist > radius - 6) {
+    const ang = Math.atan2(shCy - my, shCx - mx);
+    const bx = mx + Math.cos(ang) * (radius - 7);
+    const by = my + Math.sin(ang) * (radius - 7);
+    ctx.save();
+    ctx.translate(bx, by);
+    ctx.rotate(ang);
+    ctx.fillStyle = sh.reinforced ? '#38bdf8' : '#4ade80';
+    ctx.beginPath();
+    ctx.moveTo(5, 0);
+    ctx.lineTo(-4, -4);
+    ctx.lineTo(-4, 4);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  }
+
+  // Player directional arrow at center
+  ctx.save();
+  ctx.translate(mx, my);
+  ctx.rotate(p.facingAngle);
+  ctx.fillStyle = '#fef08a';
+  ctx.strokeStyle = '#0f172a';
+  ctx.lineWidth = 1.2;
+  ctx.beginPath();
+  ctx.moveTo(6.5, 0);
+  ctx.lineTo(-4.5, -4);
+  ctx.lineTo(-2.2, 0);
+  ctx.lineTo(-4.5, 4);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+  ctx.restore();
+
+  ctx.restore();
+
+  // Metallic radar bezel + North indicator
+  ctx.save();
+  ctx.strokeStyle = 'rgba(203, 213, 225, 0.55)';
+  ctx.lineWidth = 2.4;
+  ctx.beginPath();
+  ctx.arc(mx, my, radius, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.strokeStyle = 'rgba(15, 23, 42, 0.9)';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.arc(mx, my, radius + 2, 0, Math.PI * 2);
+  ctx.stroke();
+
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.92)';
+  ctx.beginPath();
+  ctx.arc(mx, my - radius, 9, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(250, 204, 21, 0.7)';
+  ctx.lineWidth = 1.2;
+  ctx.stroke();
+  ctx.fillStyle = '#fef08a';
+  ctx.font = 'bold 9.5px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('N', mx, my - radius + 0.5);
+  ctx.restore();
 }

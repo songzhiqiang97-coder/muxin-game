@@ -1,10 +1,10 @@
 import { getGame2Config } from './config';
-import type { GearRarity, ItemCategory, ItemId, ItemStack, PlayerEntity } from './types';
+import type { GearRarity, ItemCategory, ItemId, ItemStack, PlayerEntity, WorkbenchTier } from './types';
 
-export const HOTBAR_SIZE = 9;  // 1-9 + 1 offHand = 10 quick slots total
+export const HOTBAR_SIZE = 9;    // 1-9 + 1 offHand = 10 quick slots total
 export const BACKPACK_SIZE = 20; // 10 x 2
 export const CRAFT_GRID_SIZE = 4; // 2 x 2
-export const CHEST_SIZE = 50; // 10 x 5 safe-house storage chest
+export const CHEST_SIZE = 50;    // 10 x 5 safe-house storage chest
 
 export const RARITY_META: Record<GearRarity, { name: string; color: string; bg: string }> = {
   white: { name: '白色', color: '#e5e7eb', bg: 'rgba(229,231,235,0.12)' },
@@ -30,7 +30,7 @@ export const ITEM_META: Record<ItemId, ItemMeta> = {
     category: 'food',
     rarity: 'white',
     stackable: true,
-    description: () => `基础口粮：食用回复 +${getGame2Config().food.riceRestore} 点食物（后续可烹饪升级）。`,
+    description: () => `基础口粮：食用回复 +${getGame2Config().food.riceRestore} 点食物。`,
   },
   flour: {
     id: 'flour',
@@ -38,7 +38,7 @@ export const ITEM_META: Record<ItemId, ItemMeta> = {
     category: 'food',
     rarity: 'white',
     stackable: true,
-    description: () => `基础干粮：食用回复 +${getGame2Config().food.flourRestore} 点食物（后续可制作面食）。`,
+    description: () => `基础干粮：食用回复 +${getGame2Config().food.flourRestore} 点食物。`,
   },
   water_bottle: {
     id: 'water_bottle',
@@ -54,8 +54,7 @@ export const ITEM_META: Record<ItemId, ItemMeta> = {
     category: 'material',
     rarity: 'white',
     stackable: true,
-    description: () =>
-      `基础建材：${getGame2Config().material.repairDoorWoodCost} 木材 + ${getGame2Config().material.repairDoorStoneCost} 石头可修复安全屋房门 +${getGame2Config().player.repairDoorDurability} 耐久。`,
+    description: () => `基础木材：用于制作木质工具/工作台、修复木质工具(+25%耐久)与修理房门。`,
   },
   stone: {
     id: 'stone',
@@ -63,8 +62,15 @@ export const ITEM_META: Record<ItemId, ItemMeta> = {
     category: 'material',
     rarity: 'white',
     stackable: true,
-    description: () =>
-      `加固石料：${getGame2Config().material.repairDoorWoodCost} 木材 + ${getGame2Config().material.repairDoorStoneCost} 石头可修复安全屋房门 +${getGame2Config().player.repairDoorDurability} 耐久。`,
+    description: () => `基础石料：用于制作石质工具/工作台、修复石质工具(+25%耐久)与修理房门。`,
+  },
+  iron: {
+    id: 'iron',
+    name: '铁',
+    category: 'material',
+    rarity: 'green',
+    stackable: true,
+    description: () => `精炼铁料：拆解废弃车辆掉落 3 份，丧尸 0.5% 掉落；用于制作/修复铁质工具与铁质工作台。`,
   },
   bandage: {
     id: 'bandage',
@@ -91,7 +97,7 @@ export const ITEM_META: Record<ItemId, ItemMeta> = {
     stackable: false,
     description: () => {
       const a = getGame2Config().armor;
-      return `白色基础胸甲：防御 +${a.whiteDef}，满耐久 ${a.whiteMaxDurability}；每次受击耐久 -1，归 0 损坏（无胸甲被咬会中毒）。`;
+      return `白色基础胸甲：防御 +${a.whiteDef}，满耐久 ${a.whiteMaxDurability}；无胸甲被咬会中毒。`;
     },
   },
   white_knife: {
@@ -102,7 +108,7 @@ export const ITEM_META: Record<ItemId, ItemMeta> = {
     stackable: false,
     description: () => {
       const w = getGame2Config().weapon;
-      return `白色近战武器：攻击 +${w.knifeAtk}，满耐久 ${w.knifeMaxDurability}；不可用于采集树木或矿石；可 2~4 件同款合成（总耐久 ×${w.synthBonusMult}）。`;
+      return `白色近战武器：攻击 +${w.knifeAtk}，满耐久 ${w.knifeMaxDurability}；不可采集资源。`;
     },
   },
   wood_axe: {
@@ -112,8 +118,8 @@ export const ITEM_META: Record<ItemId, ItemMeta> = {
     rarity: 'white',
     stackable: false,
     description: () => {
-      const c = getGame2Config();
-      return `伐木工具武器：攻击 +${c.weapon.axeAtk}，满耐久 ${c.weapon.axeMaxDurability}；砍树 ${c.material.treeChopHits} 下掉落 ${c.material.treeWoodYield} 木材（每次 -1 耐久），仅民房低概率刷新。`;
+      const w = getGame2Config().weapon;
+      return `一级伐木工具：攻击 +${w.axeAtk}，满耐久 ${w.axeMaxDurability}，效率 1×（砍树 3 下）；可用木材修复(+25%/份)。`;
     },
   },
   wood_pickaxe: {
@@ -123,31 +129,163 @@ export const ITEM_META: Record<ItemId, ItemMeta> = {
     rarity: 'white',
     stackable: false,
     description: () => {
-      const c = getGame2Config();
-      return `采石工具武器：攻击 +${c.weapon.pickaxeAtk}，满耐久 ${c.weapon.pickaxeMaxDurability}；挖石头 ${c.material.rockMineHits} 下掉落 ${c.material.rockStoneYield} 石头（每次 -1 耐久），仅民房低概率刷新。`;
+      const w = getGame2Config().weapon;
+      return `一级采石工具：攻击 +${w.pickaxeAtk}，满耐久 ${w.pickaxeMaxDurability}，效率 1×（挖石 5 下）；可用木材修复(+25%/份)。`;
     },
   },
-  hammer: {
-    id: 'hammer',
-    name: '锤子',
+  wood_hammer: {
+    id: 'wood_hammer',
+    name: '木锤',
     category: 'weapon',
     rarity: 'white',
     stackable: false,
     description: () => {
-      const c = getGame2Config();
-      return `修缮工具武器：攻击 +${c.weapon.hammerAtk}，满耐久 ${c.weapon.hammerMaxDurability}；修复安全屋房门必备（每次消耗 ${c.weapon.hammerRepairDurCost} 耐久），仅民房卧室 1% 概率刷新。`;
+      const w = getGame2Config().weapon;
+      return `一级修缮工具：攻击 +${w.hammerAtk}，满耐久 ${w.hammerMaxDurability}，效率 1×（拆废车 8 下、修门消耗 ${w.hammerRepairDurCost} 耐久）；可用木材修复(+25%/份)。`;
     },
   },
+  stone_axe: {
+    id: 'stone_axe',
+    name: '石斧',
+    category: 'weapon',
+    rarity: 'green',
+    stackable: false,
+    description: () => {
+      const w = getGame2Config().weapon;
+      return `二级伐木工具：攻击 +${w.axeAtk * 2}，满耐久 ${w.axeMaxDurability * 2}，效率 2×；可用石头修复(+25%/份)。`;
+    },
+  },
+  stone_pickaxe: {
+    id: 'stone_pickaxe',
+    name: '石镐',
+    category: 'weapon',
+    rarity: 'green',
+    stackable: false,
+    description: () => {
+      const w = getGame2Config().weapon;
+      return `二级采石工具：攻击 +${w.pickaxeAtk * 2}，满耐久 ${w.pickaxeMaxDurability * 2}，效率 2×；可用石头修复(+25%/份)。`;
+    },
+  },
+  stone_hammer: {
+    id: 'stone_hammer',
+    name: '石锤',
+    category: 'weapon',
+    rarity: 'green',
+    stackable: false,
+    description: () => {
+      const w = getGame2Config().weapon;
+      return `二级修缮工具：攻击 +${w.hammerAtk * 2}，满耐久 ${w.hammerMaxDurability * 2}，效率 2×（拆废车 4 下、修门）；可用石头修复(+25%/份)。`;
+    },
+  },
+  iron_axe: {
+    id: 'iron_axe',
+    name: '铁斧',
+    category: 'weapon',
+    rarity: 'blue',
+    stackable: false,
+    description: () => {
+      const w = getGame2Config().weapon;
+      return `三级伐木工具：攻击 +${w.axeAtk * 3}，满耐久 ${w.axeMaxDurability * 3}，效率 3×（一斧倒树）；可用铁修复(+25%/份)。`;
+    },
+  },
+  iron_pickaxe: {
+    id: 'iron_pickaxe',
+    name: '铁镐',
+    category: 'weapon',
+    rarity: 'blue',
+    stackable: false,
+    description: () => {
+      const w = getGame2Config().weapon;
+      return `三级采石工具：攻击 +${w.pickaxeAtk * 3}，满耐久 ${w.pickaxeMaxDurability * 3}，效率 3×（2 下破石）；可用铁修复(+25%/份)。`;
+    },
+  },
+  iron_hammer: {
+    id: 'iron_hammer',
+    name: '铁锤',
+    category: 'weapon',
+    rarity: 'blue',
+    stackable: false,
+    description: () => {
+      const w = getGame2Config().weapon;
+      return `三级修缮工具：攻击 +${w.hammerAtk * 3}，满耐久 ${w.hammerMaxDurability * 3}，效率 3×（3 下拆废车、修门）；可用铁修复(+25%/份)。`;
+    },
+  },
+  wood_bench: {
+    id: 'wood_bench',
+    name: '木质工作台',
+    category: 'bench',
+    rarity: 'white',
+    stackable: false,
+    description: () => `一级工作台（3×3）：右键放置到地面后按 F 使用，可合成木质工具与修复工具。`,
+  },
+  stone_bench: {
+    id: 'stone_bench',
+    name: '石质工作台',
+    category: 'bench',
+    rarity: 'green',
+    stackable: false,
+    description: () => `二级工作台（3×3）：右键放置到地面后按 F 使用，可合成木质与石质工具。`,
+  },
+  iron_bench: {
+    id: 'iron_bench',
+    name: '铁质工作台',
+    category: 'bench',
+    rarity: 'blue',
+    stackable: false,
+    description: () => `三级工作台（5×5）：右键放置到地面后按 F 使用，可合成全等级（木/石/铁）工具。`,
+  },
 };
+
+export function getWorkbenchTierForItem(itemId: ItemId): WorkbenchTier | null {
+  if (itemId === 'wood_bench') return 1;
+  if (itemId === 'stone_bench') return 2;
+  if (itemId === 'iron_bench') return 3;
+  return null;
+}
+
+export function getToolKind(itemId: ItemId): 'axe' | 'pickaxe' | 'hammer' | null {
+  if (itemId === 'wood_axe' || itemId === 'stone_axe' || itemId === 'iron_axe') return 'axe';
+  if (itemId === 'wood_pickaxe' || itemId === 'stone_pickaxe' || itemId === 'iron_pickaxe') return 'pickaxe';
+  if (itemId === 'wood_hammer' || itemId === 'stone_hammer' || itemId === 'iron_hammer') return 'hammer';
+  return null;
+}
+
+export function getToolTier(itemId: ItemId): 1 | 2 | 3 | null {
+  if (itemId === 'wood_axe' || itemId === 'wood_pickaxe' || itemId === 'wood_hammer') return 1;
+  if (itemId === 'stone_axe' || itemId === 'stone_pickaxe' || itemId === 'stone_hammer') return 2;
+  if (itemId === 'iron_axe' || itemId === 'iron_pickaxe' || itemId === 'iron_hammer') return 3;
+  return null;
+}
+
+export function getToolRepairMaterial(itemId: ItemId): 'wood' | 'stone' | 'iron' | null {
+  const t = getToolTier(itemId);
+  if (t === 1) return 'wood';
+  if (t === 2) return 'stone';
+  if (t === 3) return 'iron';
+  return null;
+}
+
+export function getToolEfficiency(item: ItemStack | null): number {
+  if (!item || (item.durability ?? 0) <= 0) return 0;
+  return getToolTier(item.itemId) ?? 0;
+}
 
 export function getWeaponAtkBonus(item: ItemStack | null): number {
   if (!item || item.category !== 'weapon' || (item.durability ?? 0) <= 0) return 0;
   const w = getGame2Config().weapon;
-  if (item.itemId === 'white_knife') return w.knifeAtk;
-  if (item.itemId === 'wood_axe') return w.axeAtk;
-  if (item.itemId === 'wood_pickaxe') return w.pickaxeAtk;
-  if (item.itemId === 'hammer') return w.hammerAtk;
-  return 0;
+  switch (item.itemId) {
+    case 'white_knife': return w.knifeAtk;
+    case 'wood_axe': return w.axeAtk;
+    case 'stone_axe': return w.axeAtk * 2;
+    case 'iron_axe': return w.axeAtk * 3;
+    case 'wood_pickaxe': return w.pickaxeAtk;
+    case 'stone_pickaxe': return w.pickaxeAtk * 2;
+    case 'iron_pickaxe': return w.pickaxeAtk * 3;
+    case 'wood_hammer': return w.hammerAtk;
+    case 'stone_hammer': return w.hammerAtk * 2;
+    case 'iron_hammer': return w.hammerAtk * 3;
+    default: return 0;
+  }
 }
 
 export function getMaxStackForItem(itemId: ItemId): number {
@@ -161,48 +299,39 @@ export function getMaxStackForItem(itemId: ItemId): number {
   return 20;
 }
 
+export function getMaxDurabilityForItem(itemId: ItemId): number | undefined {
+  const cfg = getGame2Config();
+  switch (itemId) {
+    case 'white_armor': return Math.max(1, cfg.armor.whiteMaxDurability);
+    case 'white_knife': return Math.max(1, cfg.weapon.knifeMaxDurability);
+    case 'wood_axe': return Math.max(1, cfg.weapon.axeMaxDurability);
+    case 'stone_axe': return Math.max(1, cfg.weapon.axeMaxDurability * 2);
+    case 'iron_axe': return Math.max(1, cfg.weapon.axeMaxDurability * 3);
+    case 'wood_pickaxe': return Math.max(1, cfg.weapon.pickaxeMaxDurability);
+    case 'stone_pickaxe': return Math.max(1, cfg.weapon.pickaxeMaxDurability * 2);
+    case 'iron_pickaxe': return Math.max(1, cfg.weapon.pickaxeMaxDurability * 3);
+    case 'wood_hammer': return Math.max(1, cfg.weapon.hammerMaxDurability);
+    case 'stone_hammer': return Math.max(1, cfg.weapon.hammerMaxDurability * 2);
+    case 'iron_hammer': return Math.max(1, cfg.weapon.hammerMaxDurability * 3);
+    default: return undefined;
+  }
+}
+
 export function createItemStack(
   uid: string,
   itemId: ItemId,
   count = 1,
   customDurability?: number
 ): ItemStack {
-  const cfg = getGame2Config();
   const meta = ITEM_META[itemId];
-  if (itemId === 'white_armor') {
-    const maxDur = Math.max(1, cfg.armor.whiteMaxDurability);
+  const maxDur = getMaxDurabilityForItem(itemId);
+  if (maxDur !== undefined) {
     const dur =
       customDurability !== undefined ? Math.max(1, Math.min(maxDur, Math.round(customDurability))) : maxDur;
     return {
       uid,
       itemId,
-      category: 'armor',
-      rarity: meta.rarity,
-      count: 1,
-      durability: dur,
-      maxDurability: maxDur,
-    };
-  }
-  if (
-    itemId === 'white_knife' ||
-    itemId === 'wood_axe' ||
-    itemId === 'wood_pickaxe' ||
-    itemId === 'hammer'
-  ) {
-    const maxDur =
-      itemId === 'white_knife'
-        ? Math.max(1, cfg.weapon.knifeMaxDurability)
-        : itemId === 'wood_axe'
-        ? Math.max(1, cfg.weapon.axeMaxDurability)
-        : itemId === 'wood_pickaxe'
-        ? Math.max(1, cfg.weapon.pickaxeMaxDurability)
-        : Math.max(1, cfg.weapon.hammerMaxDurability);
-    const dur =
-      customDurability !== undefined ? Math.max(1, Math.min(maxDur, Math.round(customDurability))) : maxDur;
-    return {
-      uid,
-      itemId,
-      category: 'weapon',
+      category: meta.category,
       rarity: meta.rarity,
       count: 1,
       durability: dur,
@@ -222,10 +351,6 @@ export function getActiveMainHandItem(player: PlayerEntity): ItemStack | null {
   return player.hotbar[player.selectedHotbarIndex] ?? null;
 }
 
-/**
- * Adds an item into the player's fixed 10-slot hotbar + 20-slot backpack (MC style!).
- * Order: stack into existing hotbar -> stack into existing backpack -> empty hotbar -> empty backpack.
- */
 export function addItemToInventory(player: PlayerEntity, stack: ItemStack): boolean {
   const meta = ITEM_META[stack.itemId];
   const maxStack = getMaxStackForItem(stack.itemId);
@@ -296,36 +421,4 @@ export function consumeItemFromInventory(player: PlayerEntity, itemId: ItemId, a
     if (player.equipment.offHand.count <= 0) player.equipment.offHand = null;
   }
   return left === 0;
-}
-
-/**
- * Evaluates the 2x2 crafting grid:
- * Supports 2, 3, or 4 identical weapons or chest armors -> combined durability = round(sum * 1.25) capped at maxDurability!
- */
-export function evaluateCraftGrid(
-  craftGrid: Array<ItemStack | null>,
-  previewUid = 'craft_preview'
-): ItemStack | null {
-  const present = craftGrid.filter((x): x is ItemStack => x !== null);
-  if (present.length < 2) return null;
-
-  const first = present[0];
-  if (first.category !== 'weapon' && first.category !== 'armor') return null;
-  if (!present.every((x) => x.itemId === first.itemId && x.rarity === first.rarity)) return null;
-
-  const cfg = getGame2Config();
-  const mult = first.category === 'weapon' ? cfg.weapon.synthBonusMult : cfg.armor.synthBonusMult;
-  const maxDur = first.maxDurability ?? 10;
-  const sumDur = present.reduce((s, item) => s + (item.durability ?? 1), 0);
-  const finalDur = Math.max(1, Math.min(maxDur, Math.round(sumDur * mult)));
-
-  return {
-    uid: previewUid,
-    itemId: first.itemId,
-    category: first.category,
-    rarity: first.rarity,
-    count: 1,
-    durability: finalDur,
-    maxDurability: maxDur,
-  };
 }

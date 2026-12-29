@@ -1,24 +1,52 @@
 import { soundEngine } from '../audio/soundEngine';
+import {
+  Game2CoopSession,
+  Game2LobbyBrowser,
+  generateRandom5DigitCode,
+  MAX_COOP_PLAYERS,
+  type CompactWorldTick,
+  type LobbyRoomEntry,
+} from '../coop/net';
 import { getGame2Config, isGame2TunerConnected, startGame2TunerBridge } from '../core/config';
 import {
+  autoFillWorkbenchRecipe,
+  canAffordRecipe,
+  CRAFT_RECIPES,
+  evaluateCraftGrid,
+  evaluateCraftingGrid,
+  getRecipesForBenchTier,
+  getRecipeTotalMaterialCost,
+  type CraftRecipeDef,
+} from '../core/crafting';
+import {
+  applyDirectZombieBiteToLocalPlayer,
   applyGame2LiveCheat,
+  applyRemotePlayerAttack,
+  canReinforceDoor,
   canRepairDoor,
+  claimCraftingGridOutput,
   claimCraftOutput,
   confirmSkipNightHold,
   createNewGame2State,
   drainPendingSounds,
+  findNearbyBed,
+  findNearbyWorkbench,
   formatCycleClock,
   getPlayerEffectiveAtk,
   getPlayerEffectiveDef,
   isNightTime,
-  isPlayerNearBed,
   isPlayerNearChest,
   isPlayerNearDoor,
   moveOrSwapSlots,
+  pickupWorkbench,
+  placeActiveWorkbench,
   quickTransferSlot,
+  reinforceSafeHouseDoor,
   repairSafeHouseDoor,
+  respawnPlayerInSafeHouse,
   returnCraftGridToInventory,
   selectHotbarSlot,
+  splitSlotStack,
   startSleepingOnBed,
   stepGame2,
   swapMainAndOffHand,
@@ -28,8 +56,17 @@ import {
   type InputState,
   type SlotAddress,
 } from '../core/engine';
-import { evaluateCraftGrid, getActiveMainHandItem, ITEM_META } from '../core/items';
-import type { Game2State, ItemStack } from '../core/types';
+import {
+  addItemToInventory,
+  createItemStack,
+  getActiveMainHandItem,
+  getMaxStackForItem,
+  getToolEfficiency,
+  getToolKind,
+  getWorkbenchTierForItem,
+  ITEM_META,
+} from '../core/items';
+import type { Game2State, ItemStack, PlacedWorkbench, RemotePlayerState } from '../core/types';
 import {
   AUTO_SAVE_INTERVAL_SEC,
   formatKeyCodeLabel,
@@ -42,26 +79,46 @@ import { computeCamera, renderGame2Canvas } from './canvasRenderer';
 import { ITEM_SVG, renderSurvivorPaperDollSvg } from './sprites';
 
 type ScreenMode = 'menu' | 'playing';
-type SubModal = 'none' | 'settings' | 'guide' | 'confirm_reset' | 'load_slots' | 'save_slots';
+type SubModal = 'none' | 'settings' | 'guide' | 'confirm_reset' | 'load_slots' | 'save_slots' | 'coop_lobby';
 type RebindTarget =
   | { kind: 'action'; field: Exclude<keyof Game2Keybindings, 'hotbar'>; label: string }
   | { kind: 'hotbar'; index: number; label: string };
 
-const HOLD_SKIP_NIGHT_SEC = 2.0;
+type ExtendedSlotAddress = SlotAddress | { loc: 'bench'; index: number };
 
-function parseSlotDataset(el: HTMLElement): SlotAddress | null {
+const HOLD_SKIP_NIGHT_SEC = 2.0;
+const HOLD_PICKUP_BENCH_SEC = 1.2;
+const RING_CIRCUMFERENCE = 2 * Math.PI * 19; // r=19 => ~119.38
+
+const NICKNAME_STORAGE_KEY = 'muxin_game2::player_nickname';
+
+function parseSlotDataset(el: HTMLElement): ExtendedSlotAddress | null {
   const loc = el.dataset.slotLoc;
   if (loc === 'hotbar') return { loc: 'hotbar', index: Number(el.dataset.slotIdx) };
   if (loc === 'backpack') return { loc: 'backpack', index: Number(el.dataset.slotIdx) };
   if (loc === 'craft') return { loc: 'craft', index: Number(el.dataset.slotIdx) };
   if (loc === 'chest') return { loc: 'chest', index: Number(el.dataset.slotIdx) };
+  if (loc === 'bench') return { loc: 'bench', index: Number(el.dataset.slotIdx) };
   if (loc === 'offHand') return { loc: 'offHand' };
   if (loc === 'chestArmor') return { loc: 'chestArmor' };
   return null;
 }
 
-function slotKey(addr: SlotAddress): string {
+function slotKey(addr: ExtendedSlotAddress): string {
   return 'index' in addr ? `${addr.loc}:${addr.index}` : addr.loc;
+}
+
+function makeCircularRingSvg(progress01: number, sleeping: boolean): string {
+  const clamped = Math.max(0, Math.min(1, progress01));
+  const offset = RING_CIRCUMFERENCE * (1 - clamped);
+  return `
+    <svg class="g2-hold-ring-svg" viewBox="0 0 46 46" style="display:${clamped > 0.01 ? 'block' : 'none'}">
+      <circle class="g2-hold-ring-bg" cx="23" cy="23" r="19" />
+      <circle class="g2-hold-ring-fg ${sleeping ? 'sleeping' : ''}" cx="23" cy="23" r="19"
+        stroke-dasharray="${RING_CIRCUMFERENCE.toFixed(2)}"
+        stroke-dashoffset="${offset.toFixed(2)}" />
+    </svg>
+  `;
 }
 
 export class DoomsdayApp {
@@ -83,22 +140,41 @@ export class DoomsdayApp {
   private paused = false;
   private bagOpen = false;
   private chestOpen = false;
+  private activeBenchId: string | null = null;
+  private benchGrid: Array<ItemStack | null> = [];
   private subModal: SubModal = 'none';
   private rebinding: RebindTarget | null = null;
 
-  private dragSource: SlotAddress | null = null;
+  private dragSource: ExtendedSlotAddress | null = null;
   private lastWorldOverlayKey = '';
   private toastText = '';
   private toastTimer: number | null = null;
 
-  // Hold-F (2.0s) state for skipping night while sleeping
-  private interactHeld = false;
+  // Hold-F state (for BOTH Bed 2.0s skip-night AND Placed Workbench 1.2s pickup!)
+  private interactHoldMode: 'none' | 'sleep' | 'bench' = 'none';
+  private interactHoldTargetId = '';
   private interactHoldSec = 0;
   private interactHoldTriggered = false;
+
+  // Multiplayer Co-op state
+  private coopSession: Game2CoopSession | null = null;
+  private lobbyBrowser: Game2LobbyBrowser | null = null;
+  private lobbyRooms: LobbyRoomEntry[] = [];
+  private lobbyBusyMsg = '';
+  private playerNickname = '幸存者';
+  private createRoomCode = generateRandom5DigitCode();
+  private joinRoomCodeInput = '';
 
   constructor(root: HTMLElement) {
     this.root = root;
     this.settings = game2SaveStore.loadSettings();
+    try {
+      const savedName = window.localStorage.getItem(NICKNAME_STORAGE_KEY);
+      if (savedName) this.playerNickname = savedName;
+    } catch {
+      // ignore
+    }
+
     soundEngine.setVolumes(
       this.settings.sfxVolume,
       this.settings.bgmVolume,
@@ -148,17 +224,40 @@ export class DoomsdayApp {
     this.toastTimer = window.setTimeout(() => {
       this.toastText = '';
       this.syncHud();
-    }, 2600);
+    }, 2800);
     this.syncHud();
   }
 
+  private isCoopHost(): boolean {
+    return this.coopSession?.role === 'host';
+  }
+
+  private isCoopGuest(): boolean {
+    return this.coopSession?.role === 'guest';
+  }
+
   private persist(): void {
+    if (this.coopSession) {
+      // Co-op saves live strictly in Host's isolated Co-op namespace!
+      if (this.isCoopHost()) {
+        const slotId = `room_${this.coopSession.roomCode}`;
+        game2SaveStore.saveCoop({
+          slotId,
+          slotName: `联机房间 ${this.coopSession.roomCode}（${this.playerNickname}）`,
+          bestDay: this.state.day,
+          updatedAt: new Date().toLocaleString(),
+          activeRun: this.state.status !== 'gameover' ? this.state : null,
+        });
+      }
+      return;
+    }
+
     const prev = game2SaveStore.loadSolo();
     game2SaveStore.saveSolo({
       bestDay: Math.max(prev.bestDay, this.state.day),
       bestKills: Math.max(prev.bestKills, this.state.kills),
       updatedAt: new Date().toLocaleString(),
-      activeRun: this.state.status === 'playing' ? this.state : null,
+      activeRun: this.state.status !== 'gameover' ? this.state : null,
     });
   }
 
@@ -168,6 +267,7 @@ export class DoomsdayApp {
       !this.paused &&
       !this.bagOpen &&
       !this.chestOpen &&
+      this.activeBenchId === null &&
       this.subModal === 'none' &&
       this.state.status === 'playing'
     );
@@ -175,19 +275,49 @@ export class DoomsdayApp {
 
   private clearMovementInput(): void {
     this.input = { up: false, down: false, left: false, right: false };
-    this.interactHeld = false;
+    this.interactHoldMode = 'none';
+    this.interactHoldTargetId = '';
     this.interactHoldSec = 0;
     this.interactHoldTriggered = false;
   }
 
+  private closeAllOverlays(): void {
+    if (this.bagOpen) {
+      returnCraftGridToInventory(this.state);
+      this.bagOpen = false;
+    }
+    if (this.activeBenchId !== null) {
+      this.returnBenchGridToInventory();
+      this.activeBenchId = null;
+    }
+    this.chestOpen = false;
+    this.dragSource = null;
+  }
+
+  private stopCoopSession(saveHostFirst: boolean): void {
+    if (!this.coopSession) return;
+    if (saveHostFirst && this.isCoopHost()) {
+      this.persist();
+    }
+    this.coopSession.stop();
+    this.coopSession = null;
+  }
+
+  private stopLobbyBrowser(): void {
+    this.lobbyBrowser?.stop();
+    this.lobbyBrowser = null;
+    this.lobbyBusyMsg = '';
+  }
+
   private startFreshGame(): void {
     this.unlockAudio();
+    this.stopCoopSession(false);
+    this.stopLobbyBrowser();
+    this.closeAllOverlays();
     game2SaveStore.clearSoloRun();
-    this.state = createNewGame2State();
+    this.state = createNewGame2State(undefined, 'solo');
     this.screenMode = 'playing';
     this.paused = false;
-    this.bagOpen = false;
-    this.chestOpen = false;
     this.subModal = 'none';
     this.rebinding = null;
     this.pendingOverwriteSlot = null;
@@ -204,11 +334,12 @@ export class DoomsdayApp {
       return;
     }
     this.unlockAudio();
+    this.stopCoopSession(false);
+    this.stopLobbyBrowser();
+    this.closeAllOverlays();
     this.state = loaded;
     this.screenMode = 'playing';
     this.paused = false;
-    this.bagOpen = false;
-    this.chestOpen = false;
     this.subModal = 'none';
     this.rebinding = null;
     this.pendingOverwriteSlot = null;
@@ -222,14 +353,15 @@ export class DoomsdayApp {
 
   private continueGame(): void {
     this.unlockAudio();
+    this.stopCoopSession(false);
+    this.stopLobbyBrowser();
+    this.closeAllOverlays();
     const saved = game2SaveStore.loadSolo();
     if (saved.activeRun) {
       this.state = saved.activeRun;
     }
     this.screenMode = 'playing';
     this.paused = false;
-    this.bagOpen = false;
-    this.chestOpen = false;
     this.subModal = 'none';
     this.rebinding = null;
     this.pendingOverwriteSlot = null;
@@ -239,6 +371,10 @@ export class DoomsdayApp {
 
   private requestReset(origin: 'menu' | 'ingame'): void {
     this.unlockAudio();
+    if (this.coopSession) {
+      this.showToast('🌐 联机模式中请通过「暂停 → 返回主菜单」退出并保存房间');
+      return;
+    }
     const hasSave = game2SaveStore.loadSolo().activeRun !== null;
     if (origin === 'menu' && !hasSave) {
       this.startFreshGame();
@@ -250,7 +386,7 @@ export class DoomsdayApp {
   }
 
   private togglePause(): void {
-    if (this.screenMode !== 'playing' || this.state.status !== 'playing') return;
+    if (this.screenMode !== 'playing' || this.state.status === 'gameover') return;
     this.paused = !this.paused;
     if (this.paused) {
       this.clearMovementInput();
@@ -268,15 +404,76 @@ export class DoomsdayApp {
     this.unlockAudio();
     this.chestOpen = !this.chestOpen;
     if (this.chestOpen) {
-      this.bagOpen = false;
+      if (this.bagOpen) {
+        returnCraftGridToInventory(this.state);
+        this.bagOpen = false;
+      }
+      if (this.activeBenchId !== null) {
+        this.returnBenchGridToInventory();
+        this.activeBenchId = null;
+      }
       soundEngine.play('chest_open');
       this.clearMovementInput();
     } else {
       soundEngine.play('chest_close');
       this.dragSource = null;
+      if (this.coopSession) {
+        this.coopSession.sendChestSync(this.state.safeHouse.chest);
+      }
     }
     this.syncModal();
     this.syncHud();
+  }
+
+  private openWorkbenchModal(wb: PlacedWorkbench): void {
+    if (this.screenMode !== 'playing' || this.paused || this.subModal !== 'none' || this.state.status !== 'playing') {
+      return;
+    }
+    this.unlockAudio();
+    if (this.bagOpen) {
+      returnCraftGridToInventory(this.state);
+      this.bagOpen = false;
+    }
+    this.chestOpen = false;
+    const dim = wb.tier === 3 ? 5 : 3;
+    this.activeBenchId = wb.id;
+    this.benchGrid = Array.from({ length: dim * dim }, () => null);
+    this.dragSource = null;
+    this.clearMovementInput();
+    soundEngine.play('bag_open');
+    this.syncModal();
+    this.syncHud();
+  }
+
+  private closeWorkbenchModal(): void {
+    if (this.activeBenchId === null) return;
+    this.returnBenchGridToInventory();
+    this.activeBenchId = null;
+    this.benchGrid = [];
+    this.dragSource = null;
+    soundEngine.play('bag_close');
+    this.persist();
+    this.syncModal();
+    this.syncHud();
+  }
+
+  private returnBenchGridToInventory(): void {
+    const p = this.state.player;
+    for (let i = 0; i < this.benchGrid.length; i++) {
+      const st = this.benchGrid[i];
+      if (!st) continue;
+      if (!addItemToInventory(p, st)) {
+        this.state.drops.push({
+          id: `wb_ret_${this.state.nextId++}`,
+          x: p.x,
+          y: p.y,
+          item: st,
+          ageSec: 0,
+          source: 'harvest',
+        });
+      }
+      this.benchGrid[i] = null;
+    }
   }
 
   private toggleBackpack(): void {
@@ -286,6 +483,10 @@ export class DoomsdayApp {
     this.unlockAudio();
     if (this.chestOpen) {
       this.toggleChest();
+      return;
+    }
+    if (this.activeBenchId !== null) {
+      this.closeWorkbenchModal();
       return;
     }
     this.bagOpen = !this.bagOpen;
@@ -300,6 +501,275 @@ export class DoomsdayApp {
     this.syncModal();
     this.syncHud();
   }
+
+  // ==================== MULTIPLAYER CO-OP LOBBY & SYNC ====================
+
+  private openCoopLobby(): void {
+    this.unlockAudio();
+    this.subModal = 'coop_lobby';
+    this.lobbyBusyMsg = '';
+    if (!this.createRoomCode) this.createRoomCode = generateRandom5DigitCode();
+    this.stopLobbyBrowser();
+    this.lobbyBrowser = new Game2LobbyBrowser((rooms) => {
+      this.lobbyRooms = rooms;
+      if (this.subModal === 'coop_lobby') {
+        this.refreshLobbyRoomListDom();
+      }
+    });
+    void this.lobbyBrowser.start();
+    this.syncModal();
+  }
+
+  private buildLocalRemotePose(): RemotePlayerState {
+    const p = this.state.player;
+    const main = getActiveMainHandItem(p);
+    return {
+      id: this.coopSession?.localId ?? 'local',
+      name: this.playerNickname,
+      x: Math.round(p.x),
+      y: Math.round(p.y),
+      facingAngle: Number(p.facingAngle.toFixed(2)),
+      isMoving: p.isMoving,
+      walkPhase: Number(p.walkPhase.toFixed(2)),
+      isSleeping: p.isSleeping,
+      skipNightConfirmed: p.skipNightConfirmed,
+      inSafeZone: p.inSafeZone,
+      alive: this.state.status === 'playing',
+      hp: Math.ceil(p.hp),
+      maxHp: p.maxHp,
+      hasArmor: p.equipment.chestArmor !== null && (p.equipment.chestArmor.durability ?? 0) > 0,
+      heldItemId: main ? main.itemId : null,
+      slashAnimSec: Number(p.slashAnimSec.toFixed(2)),
+      slashAngle: Number(p.slashAngle.toFixed(2)),
+    };
+  }
+
+  private makeCoopHandlers(role: 'host' | 'guest') {
+    return {
+      getState: () => this.state,
+      getLocalPose: () => this.buildLocalRemotePose(),
+      getPhaseLabel: () => formatCycleClock(this.state).phase,
+      onGuestSnapshot: (snapshot: Game2State, hostId: string) => {
+        const sh = snapshot.safeHouse;
+        const fresh = createNewGame2State(snapshot.seed, 'coop');
+        snapshot.player = fresh.player;
+        snapshot.player.x = sh.x + sh.w / 2 + 24;
+        snapshot.player.y = sh.y + sh.h / 2 + 20;
+        snapshot.player.inSafeZone = true;
+        snapshot.status = sh.durability <= 0 ? 'gameover' : 'playing';
+        snapshot.remotePlayers = (snapshot.remotePlayers ?? []).filter(
+          (rp) => rp.id !== this.coopSession?.localId
+        );
+        if (!snapshot.remotePlayers.some((rp) => rp.id === hostId)) {
+          snapshot.remotePlayers.push({
+            id: hostId,
+            name: '房主',
+            x: sh.x + sh.w / 2,
+            y: sh.y + sh.h / 2,
+            facingAngle: 0,
+            isMoving: false,
+            walkPhase: 0,
+            isSleeping: false,
+            skipNightConfirmed: false,
+            inSafeZone: true,
+            alive: true,
+            hp: 100,
+            maxHp: 100,
+            hasArmor: true,
+            heldItemId: 'white_knife',
+            slashAnimSec: 0,
+            slashAngle: 0,
+          });
+        }
+        this.state = snapshot;
+      },
+      onGuestWorldTick: (tick: CompactWorldTick) => {
+        if (role !== 'guest') return;
+        const s = this.state;
+        s.day = tick.day;
+        s.timeInCycleSec = tick.timeInCycleSec;
+        s.kills = tick.kills;
+        s.coopPartySize = tick.coopPartySize;
+        s.coopSkipReadyCount = tick.coopSkipReadyCount;
+        s.safeHouse.durability = tick.doorDurability;
+        s.safeHouse.maxDurability = tick.doorMaxDurability;
+        s.safeHouse.reinforced = tick.doorReinforced;
+        if (!this.chestOpen) {
+          s.safeHouse.chest = tick.chest;
+        }
+        s.workbenches = tick.workbenches;
+        s.drops = tick.drops;
+        s.zombies = tick.zombies.map((tz) => ({
+          ...tz,
+          atk: 10,
+          def: 5,
+          agility: 5,
+          attackCooldownSec: 0,
+          wanderAngle: tz.facingAngle,
+          wanderTimerSec: 1,
+          knockVx: 0,
+          knockVy: 0,
+        }));
+        const aliveObsSet = new Set(tick.obstacleIds);
+        s.obstacles = s.obstacles.filter(
+          (o) => (o.kind !== 'tree' && o.kind !== 'rock' && o.kind !== 'car') || aliveObsSet.has(o.id)
+        );
+        s.remotePlayers = tick.players.filter((rp) => rp.id !== this.coopSession?.localId);
+        if (tick.status === 'gameover' || tick.doorDurability <= 0) {
+          s.status = 'gameover';
+          s.deathReason = tick.deathReason || '安全区大门已被破坏，丧尸涌入安全区，游戏结束！';
+          this.syncModal();
+        }
+      },
+      onGuestBitten: (atk: number) => {
+        applyDirectZombieBiteToLocalPlayer(this.state, atk);
+        this.flushPendingSounds();
+        this.syncHud();
+        if (this.state.status === 'dead') this.syncModal();
+      },
+      onGuestAttackReceived: (payload: {
+        senderId: string;
+        x: number;
+        y: number;
+        targetX: number;
+        targetY: number;
+        atk: number;
+        hasWeapon: boolean;
+        toolKind: 'axe' | 'pickaxe' | 'hammer' | null;
+        toolEff: number;
+      }) => {
+        if (role !== 'host') return;
+        applyRemotePlayerAttack(
+          this.state,
+          payload.senderId,
+          payload.x,
+          payload.y,
+          payload.targetX,
+          payload.targetY,
+          payload.atk,
+          payload.hasWeapon,
+          payload.toolKind,
+          payload.toolEff
+        );
+      },
+      onGuestDropPickup: (dropId: string) => {
+        if (role !== 'host') return;
+        this.state.drops = this.state.drops.filter((d) => d.id !== dropId);
+      },
+      onGuestBenchPlace: (wb: PlacedWorkbench) => {
+        if (role !== 'host') return;
+        if (!this.state.workbenches.some((w) => w.id === wb.id)) {
+          this.state.workbenches.push(wb);
+        }
+      },
+      onGuestBenchPickup: (benchId: string) => {
+        if (role !== 'host') return;
+        this.state.workbenches = this.state.workbenches.filter((w) => w.id !== benchId);
+      },
+      onGuestDoorRepair: (delta: number) => {
+        if (role !== 'host') return;
+        this.state.safeHouse.durability = Math.min(
+          this.state.safeHouse.maxDurability,
+          this.state.safeHouse.durability + delta
+        );
+      },
+      onGuestDoorReinforce: () => {
+        if (role !== 'host') return;
+        this.state.safeHouse.reinforced = true;
+        this.state.safeHouse.drainAccumSec = 0;
+      },
+      onGuestChestSync: (chest: Array<ItemStack | null>) => {
+        if (role !== 'host') return;
+        this.state.safeHouse.chest = chest;
+      },
+      onPeerNotice: (msg: string) => {
+        this.showToast(msg);
+      },
+      onHostClosed: () => {
+        this.stopCoopSession(false);
+        this.closeAllOverlays();
+        this.paused = false;
+        this.screenMode = 'menu';
+        this.showToast('🏠 房主已关闭房间并保存联机进度');
+        this.syncAllUi();
+      },
+    };
+  }
+
+  private async hostCoopRoom(roomCodeRaw: string, resumeState?: Game2State): Promise<void> {
+    const code = roomCodeRaw.trim().replace(/\s+/g, '') || generateRandom5DigitCode();
+    this.lobbyBusyMsg = `正在创建联机房间 ${code}...`;
+    this.syncModal();
+
+    this.stopCoopSession(false);
+    this.stopLobbyBrowser();
+    this.closeAllOverlays();
+
+    if (resumeState) {
+      this.state = resumeState;
+      this.state.mode = 'coop';
+      this.state.remotePlayers = [];
+      this.state.coopPartySize = 1;
+      this.state.coopSkipReadyCount = 0;
+    } else {
+      this.state = createNewGame2State(undefined, 'coop');
+    }
+
+    const session = new Game2CoopSession('host', code, this.playerNickname, this.makeCoopHandlers('host'));
+    try {
+      await session.connect();
+      this.coopSession = session;
+      this.screenMode = 'playing';
+      this.paused = false;
+      this.subModal = 'none';
+      this.autoSaveAccumSec = 0;
+      this.clearMovementInput();
+      this.persist();
+      this.showToast(`🌐 已创建联机房间 ${code}（上限 ${MAX_COOP_PLAYERS} 人，支持随时加入）`);
+      this.syncAllUi();
+    } catch (err) {
+      session.stop();
+      this.lobbyBusyMsg = `❌ 创建失败：${err instanceof Error ? err.message : String(err)}`;
+      this.openCoopLobby();
+      this.lobbyBusyMsg = `❌ 创建失败：${err instanceof Error ? err.message : String(err)}`;
+      this.syncModal();
+    }
+  }
+
+  private async joinCoopRoom(roomCodeRaw: string): Promise<void> {
+    const code = roomCodeRaw.trim().replace(/\s+/g, '');
+    if (!code) {
+      this.showToast('⚠️ 请输入有效的房间号');
+      return;
+    }
+    this.lobbyBusyMsg = `正在加入房间 ${code}...`;
+    this.syncModal();
+
+    this.stopCoopSession(false);
+    this.stopLobbyBrowser();
+    this.closeAllOverlays();
+
+    const session = new Game2CoopSession('guest', code, this.playerNickname, this.makeCoopHandlers('guest'));
+    this.coopSession = session;
+    try {
+      await session.connect();
+      this.screenMode = 'playing';
+      this.paused = false;
+      this.subModal = 'none';
+      this.autoSaveAccumSec = 0;
+      this.clearMovementInput();
+      this.showToast(`🤝 已加入房间 ${code}！`);
+      this.syncAllUi();
+    } catch (err) {
+      session.stop();
+      this.coopSession = null;
+      this.openCoopLobby();
+      this.lobbyBusyMsg = `❌ ${err instanceof Error ? err.message : String(err)}`;
+      this.syncModal();
+    }
+  }
+
+  // ==================== VIEWPORT & INPUTS ====================
 
   private mountViewport(): void {
     this.root.innerHTML = `
@@ -331,10 +801,18 @@ export class DoomsdayApp {
     });
     this.root.querySelector('#g2SaveBtn')?.addEventListener('click', (e) => {
       e.stopPropagation();
-      if (this.screenMode !== 'playing' || this.state.status !== 'playing') return;
+      if (this.screenMode !== 'playing' || this.state.status === 'gameover') return;
+      if (this.isCoopGuest()) {
+        this.showToast('🌐 联机存档由房主统一保存');
+        return;
+      }
+      if (this.isCoopHost()) {
+        this.persist();
+        this.showToast(`💾 联机房间 ${this.coopSession!.roomCode} 进度已保存至房主本地`);
+        return;
+      }
       this.clearMovementInput();
-      this.bagOpen = false;
-      this.chestOpen = false;
+      this.closeAllOverlays();
       this.pendingOverwriteSlot = null;
       this.subModal = 'save_slots';
       this.syncModal();
@@ -360,7 +838,25 @@ export class DoomsdayApp {
       if (!this.isGameplayActive()) return;
       if (e.button === 0) {
         const w = this.screenToWorld(e.clientX, e.clientY);
-        triggerPlayerAttack(this.state, w.x, w.y);
+        const mainItem = getActiveMainHandItem(this.state.player);
+        const hasWeapon = mainItem !== null && mainItem.category === 'weapon' && (mainItem.durability ?? 0) > 0;
+        const atk = getPlayerEffectiveAtk(this.state);
+        const toolKind = mainItem ? getToolKind(mainItem.itemId) : null;
+        const toolEff = getToolEfficiency(mainItem);
+
+        const attacked = triggerPlayerAttack(this.state, w.x, w.y, this.coopSession?.localId ?? 'local');
+        if (attacked && this.isCoopGuest()) {
+          this.coopSession!.sendGuestAttack({
+            x: this.state.player.x,
+            y: this.state.player.y,
+            targetX: w.x,
+            targetY: w.y,
+            atk,
+            hasWeapon,
+            toolKind,
+            toolEff,
+          });
+        }
         this.flushPendingSounds();
         this.syncHud();
       } else if (e.button === 2) {
@@ -408,18 +904,48 @@ export class DoomsdayApp {
     const s = this.state;
     const p = s.player;
 
+    // 1. Sleeping on Bed -> hold F (2.0s) skips night; short release wakes up!
     if (p.isSleeping) {
-      // Begin tracking hold-to-skip-night (2.0s); short release wakes up!
-      if (!this.interactHeld) {
-        this.interactHeld = true;
+      if (this.interactHoldMode === 'none') {
+        this.interactHoldMode = 'sleep';
+        this.interactHoldTargetId = 'bed';
         this.interactHoldSec = 0;
         this.interactHoldTriggered = false;
       }
       return;
     }
 
-    // Priority 1: Near Bed -> immediately sleep
-    if (isPlayerNearBed(s) && s.safeHouse.durability > 0) {
+    // 2. Near Placed Workbench -> short release opens workbench; hold F (1.2s) picks it up!
+    const nearWb = findNearbyWorkbench(s);
+    if (nearWb) {
+      if (this.interactHoldMode === 'none') {
+        this.interactHoldMode = 'bench';
+        this.interactHoldTargetId = nearWb.id;
+        this.interactHoldSec = 0;
+        this.interactHoldTriggered = false;
+      }
+      return;
+    }
+
+    // 3. Holding a Workbench in active main hand -> press F places it on open floor!
+    const main = getActiveMainHandItem(p);
+    if (main && getWorkbenchTierForItem(main.itemId) !== null) {
+      const beforeCount = s.workbenches.length;
+      const res = placeActiveWorkbench(s);
+      if (res.message) this.showToast(res.message);
+      this.flushPendingSounds();
+      if (res.ok) {
+        if (this.isCoopGuest() && s.workbenches.length > beforeCount) {
+          this.coopSession!.sendGuestBenchPlace(s.workbenches[s.workbenches.length - 1]);
+        }
+        this.persist();
+      }
+      this.syncHud();
+      return;
+    }
+
+    // 4. Near Bed -> immediately sleep
+    if (findNearbyBed(s) && s.safeHouse.durability > 0) {
       const res = startSleepingOnBed(s);
       if (res.message) this.showToast(res.message);
       this.flushPendingSounds();
@@ -427,32 +953,64 @@ export class DoomsdayApp {
       return;
     }
 
-    // Priority 2: Near Safe House Chest -> open 10x5 storage chest!
+    // 5. Near Safe House Chest -> open 10x5 storage chest!
     if (isPlayerNearChest(s)) {
       this.toggleChest();
       return;
     }
 
-    // Priority 3: Near Damaged Door -> repair (requires holding Hammer + 10 Wood + 10 Stone)
-    if (isPlayerNearDoor(s) && s.safeHouse.durability < s.safeHouse.maxDurability) {
-      const res = repairSafeHouseDoor(s);
-      if (res.message) this.showToast(res.message);
-      this.flushPendingSounds();
-      if (res.ok) this.persist();
-      this.syncHud();
+    // 6. Near Safe House Door:
+    //    - If damaged -> F prioritizes Repair (prevents accidentally spending 20 iron!)
+    //    - If full durability & NOT reinforced -> F reinforces with Iron Hammer + 20 Iron!
+    if (isPlayerNearDoor(s)) {
+      if (s.safeHouse.durability < s.safeHouse.maxDurability) {
+        const prevDur = s.safeHouse.durability;
+        const res = repairSafeHouseDoor(s);
+        if (res.message) this.showToast(res.message);
+        this.flushPendingSounds();
+        if (res.ok) {
+          if (this.isCoopGuest()) {
+            this.coopSession!.sendGuestDoorRepair(s.safeHouse.durability - prevDur);
+          }
+          this.persist();
+        }
+        this.syncHud();
+        return;
+      }
+      if (!s.safeHouse.reinforced) {
+        const res = reinforceSafeHouseDoor(s);
+        if (res.message) this.showToast(res.message);
+        this.flushPendingSounds();
+        if (res.ok) {
+          if (this.isCoopGuest()) {
+            this.coopSession!.sendGuestDoorReinforce();
+          }
+          this.persist();
+        }
+        this.syncHud();
+      }
     }
   }
 
   private handleInteractKeyUp(): void {
-    if (!this.interactHeld) return;
+    if (this.interactHoldMode === 'none') return;
+    const mode = this.interactHoldMode;
+    const targetId = this.interactHoldTargetId;
     const wasTriggered = this.interactHoldTriggered;
-    this.interactHeld = false;
+
+    this.interactHoldMode = 'none';
+    this.interactHoldTargetId = '';
     this.interactHoldSec = 0;
     this.interactHoldTriggered = false;
 
-    if (!wasTriggered && this.isGameplayActive() && this.state.player.isSleeping) {
+    if (wasTriggered || !this.isGameplayActive()) return;
+
+    if (mode === 'sleep' && this.state.player.isSleeping) {
       wakeUpFromBed(this.state);
       this.syncHud();
+    } else if (mode === 'bench') {
+      const wb = this.state.workbenches.find((w) => w.id === targetId);
+      if (wb) this.openWorkbenchModal(wb);
     }
   }
 
@@ -476,7 +1034,6 @@ export class DoomsdayApp {
     window.addEventListener('keydown', (e) => {
       this.unlockAudio();
 
-      // Rebinding mode captures the very next physical key press!
       if (this.rebinding) {
         e.preventDefault();
         e.stopPropagation();
@@ -488,10 +1045,10 @@ export class DoomsdayApp {
       const code = e.code;
       const keys = this.settings.keys;
 
-      // Sub-modal Escape shortcut
       if (this.subModal !== 'none') {
         if (code === 'Escape' || code === keys.pause) {
           e.preventDefault();
+          if (this.subModal === 'coop_lobby') this.stopLobbyBrowser();
           this.subModal = 'none';
           this.syncModal();
         }
@@ -500,11 +1057,12 @@ export class DoomsdayApp {
 
       if (this.screenMode !== 'playing') return;
 
-      // Pause key (default Escape)
       if (code === keys.pause || code === 'Escape') {
         e.preventDefault();
         if (this.chestOpen) {
           this.toggleChest();
+        } else if (this.activeBenchId !== null) {
+          this.closeWorkbenchModal();
         } else if (this.bagOpen) {
           this.toggleBackpack();
         } else {
@@ -515,42 +1073,43 @@ export class DoomsdayApp {
 
       if (this.paused || this.state.status !== 'playing') return;
 
-      // Backpack toggle (default KeyE) — also closes chest if open
       if (code === keys.openBag) {
         e.preventDefault();
         this.toggleBackpack();
         return;
       }
 
-      // Close chest on pressing Interact (F) again
       if (this.chestOpen && code === keys.interact) {
         e.preventDefault();
         this.toggleChest();
         return;
       }
 
-      // Swap Main-Hand & Off-Hand (default KeyR)
+      if (this.activeBenchId !== null && code === keys.interact) {
+        e.preventDefault();
+        this.closeWorkbenchModal();
+        return;
+      }
+
       if (code === keys.swapHand) {
         e.preventDefault();
         swapMainAndOffHand(this.state);
         this.persist();
         this.syncHud();
-        if (this.bagOpen || this.chestOpen) this.syncModal();
+        if (this.bagOpen || this.chestOpen || this.activeBenchId !== null) this.syncModal();
         return;
       }
 
-      // Hotbar keys 1..9
       const hbIdx = keys.hotbar.indexOf(code);
       if (hbIdx >= 0) {
         selectHotbarSlot(this.state, hbIdx);
         this.syncHud();
-        if (this.bagOpen || this.chestOpen) this.syncModal();
+        if (this.bagOpen || this.chestOpen || this.activeBenchId !== null) this.syncModal();
         return;
       }
 
-      if (this.bagOpen || this.chestOpen) return;
+      if (this.bagOpen || this.chestOpen || this.activeBenchId !== null) return;
 
-      // Interact key (default KeyF): sleep / wake / hold 2s skip night / door repair
       if (code === keys.interact) {
         e.preventDefault();
         if (!e.repeat) {
@@ -559,7 +1118,6 @@ export class DoomsdayApp {
         return;
       }
 
-      // Movement (custom keys + arrow key convenience)
       if (code === keys.moveUp || code === 'ArrowUp') this.input.up = true;
       if (code === keys.moveDown || code === 'ArrowDown') this.input.down = true;
       if (code === keys.moveLeft || code === 'ArrowLeft') this.input.left = true;
@@ -582,10 +1140,13 @@ export class DoomsdayApp {
       this.clearMovementInput();
     });
 
-    // Page close / refresh saves ONLY to "继续游戏" (never triggers the 10-min Auto-Save slots!)
+    // Save on page close: Solo -> "继续游戏"; Co-op Host -> saves Co-op world & closes room!
     window.addEventListener('beforeunload', () => {
-      if (this.screenMode === 'playing' && this.state.status === 'playing') {
+      if (this.screenMode === 'playing' && this.state.status !== 'gameover') {
         this.persist();
+        if (this.coopSession) {
+          this.coopSession.stop();
+        }
       }
     });
   }
@@ -597,6 +1158,8 @@ export class DoomsdayApp {
     }
   }
 
+  // ==================== MAIN GAME LOOP ====================
+
   private loop(nowMs: number): void {
     const dt = Math.min(0.1, Math.max(0, (nowMs - this.lastFrameMs) / 1000));
     this.lastFrameMs = nowMs;
@@ -604,25 +1167,53 @@ export class DoomsdayApp {
     soundEngine.setNightMode(isNightTime(this.state));
 
     if (this.screenMode === 'playing' && !this.paused && this.subModal === 'none') {
+      const prevDrops = this.isCoopGuest() ? new Set(this.state.drops.map((d) => d.id)) : null;
+
       stepGame2(
         this.state,
         dt,
-        this.bagOpen || this.chestOpen ? { up: false, down: false, left: false, right: false } : this.input
+        this.bagOpen || this.chestOpen || this.activeBenchId !== null
+          ? { up: false, down: false, left: false, right: false }
+          : this.input,
+        {
+          localPlayerId: this.coopSession?.localId ?? 'local',
+          isCoopGuest: this.isCoopGuest(),
+          onRemoteBite: (remoteId, atk) => {
+            this.coopSession?.sendRemoteBiteToGuest(remoteId, atk);
+          },
+        }
       );
-      this.flushPendingSounds();
 
-      // 10-minute rolling Auto-Save (only while actively playing; never on menu exit or tab close!)
-      if (this.state.status === 'playing') {
-        this.autoSaveAccumSec += dt;
-        if (this.autoSaveAccumSec >= AUTO_SAVE_INTERVAL_SEC) {
-          this.autoSaveAccumSec -= AUTO_SAVE_INTERVAL_SEC;
-          game2SaveStore.pushAutoSave(this.state, formatCycleClock(this.state).phase);
-          this.showToast('🕒 已自动存档（每 10 分钟保留最近 2 次）');
+      if (prevDrops && this.isCoopGuest()) {
+        const nowDrops = new Set(this.state.drops.map((d) => d.id));
+        for (const id of prevDrops) {
+          if (!nowDrops.has(id)) {
+            this.coopSession!.sendGuestDropPickup(id);
+          }
         }
       }
 
-      // Update Hold-F (2.0s) skip night timer while sleeping
-      if (this.interactHeld && this.state.player.isSleeping && !this.interactHoldTriggered) {
+      this.flushPendingSounds();
+
+      // 10-minute rolling Auto-Save (BOTH Solo AND Co-op Host!)
+      if (this.state.status !== 'gameover' && !this.isCoopGuest()) {
+        this.autoSaveAccumSec += dt;
+        if (this.autoSaveAccumSec >= AUTO_SAVE_INTERVAL_SEC) {
+          this.autoSaveAccumSec -= AUTO_SAVE_INTERVAL_SEC;
+          const phase = formatCycleClock(this.state).phase;
+          if (this.isCoopHost()) {
+            game2SaveStore.pushCoopAutoSave(this.state, phase);
+            this.persist();
+            this.showToast('🕒 联机自动存档完成（房主每 10 分钟保留最近 2 次）');
+          } else {
+            game2SaveStore.pushAutoSave(this.state, phase);
+            this.showToast('🕒 已自动存档（每 10 分钟保留最近 2 次）');
+          }
+        }
+      }
+
+      // Hold-F timers (Bed 2.0s skip night / Workbench 1.2s pickup!)
+      if (this.interactHoldMode === 'sleep' && this.state.player.isSleeping && !this.interactHoldTriggered) {
         this.interactHoldSec += dt;
         if (this.interactHoldSec >= HOLD_SKIP_NIGHT_SEC) {
           this.interactHoldTriggered = true;
@@ -632,8 +1223,27 @@ export class DoomsdayApp {
           this.persist();
           this.syncHud();
         }
-      } else if (!this.state.player.isSleeping && this.interactHeld) {
-        this.interactHeld = false;
+      } else if (this.interactHoldMode === 'bench' && !this.interactHoldTriggered) {
+        const wb = this.state.workbenches.find((w) => w.id === this.interactHoldTargetId);
+        if (!wb || Math.hypot(this.state.player.x - wb.x, this.state.player.y - wb.y) > 90) {
+          this.interactHoldMode = 'none';
+          this.interactHoldSec = 0;
+        } else {
+          this.interactHoldSec += dt;
+          if (this.interactHoldSec >= HOLD_PICKUP_BENCH_SEC) {
+            this.interactHoldTriggered = true;
+            const res = pickupWorkbench(this.state, wb.id);
+            if (res.ok && this.isCoopGuest()) {
+              this.coopSession!.sendGuestBenchPickup(wb.id);
+            }
+            if (res.message) this.showToast(res.message);
+            soundEngine.play('bag_open');
+            this.persist();
+            this.syncHud();
+          }
+        }
+      } else if (this.interactHoldMode === 'sleep' && !this.state.player.isSleeping) {
+        this.interactHoldMode = 'none';
         this.interactHoldSec = 0;
         this.interactHoldTriggered = false;
       }
@@ -660,11 +1270,13 @@ export class DoomsdayApp {
       this.lastHudSyncMs = nowMs;
       if (this.screenMode === 'playing') {
         this.syncHud();
-        if (this.state.status === 'dead') this.syncModal();
+        if (this.state.status === 'dead' || this.state.status === 'gameover') {
+          this.syncModal();
+        }
       }
     }
 
-    if (this.screenMode === 'playing' && !this.paused && nowMs - this.lastSaveMs >= 3000) {
+    if (this.screenMode === 'playing' && !this.paused && !this.isCoopGuest() && nowMs - this.lastSaveMs >= 3000) {
       this.lastSaveMs = nowMs;
       this.persist();
     }
@@ -672,11 +1284,8 @@ export class DoomsdayApp {
     requestAnimationFrame((ts) => this.loop(ts));
   }
 
-  /**
-   * Minimalist world-space interaction prompt:
-   * - Near Bed (or Sleeping): shows ONLY the dynamic Interact keycap badge ("F") + 2s hold progress bar while holding!
-   * - Near Damaged Door: shows Interact keycap badge ("F") + repair material cost (clickable or press F).
-   */
+  // ==================== WORLD-SPACE INTERACT PROMPTS (CIRCULAR HOLD-F RING!) ====================
+
   private syncWorldInteractOverlay(camX: number, camY: number): void {
     const overlay = this.root.querySelector<HTMLElement>('#g2WorldOverlay');
     if (!overlay) return;
@@ -692,42 +1301,100 @@ export class DoomsdayApp {
     const sh = s.safeHouse;
     const cfg = getGame2Config();
     const interactLabel = formatKeyCodeLabel(this.settings.keys.interact);
-    const nearBed = isPlayerNearBed(s);
+    const nearBed = findNearbyBed(s);
     const nearChest = !s.player.isSleeping && isPlayerNearChest(s);
+    const nearWb = !s.player.isSleeping ? findNearbyWorkbench(s) : null;
     const sleeping = s.player.isSleeping;
-    const showBed = sleeping || (nearBed && sh.durability > 0);
-    const showDoor = !sleeping && isPlayerNearDoor(s) && sh.durability < sh.maxDurability;
-    const repairCheck = showDoor ? canRepairDoor(s) : { ok: false, hasHammer: false, hasMaterials: false };
+    const showBed = sleeping || (nearBed !== null && sh.durability > 0);
+    const nearDoor = !sleeping && isPlayerNearDoor(s);
+    const showDoorRepair = nearDoor && sh.durability < sh.maxDurability;
+    const showDoorReinforce = nearDoor && !sh.reinforced && sh.durability > 0;
+    const showDoor = showDoorRepair || showDoorReinforce;
+
+    const mainItem = getActiveMainHandItem(s.player);
+    const holdingBench = !sleeping && !nearWb && mainItem !== null && getWorkbenchTierForItem(mainItem.itemId) !== null;
+
+    const repairCheck = showDoorRepair ? canRepairDoor(s) : null;
+    const reinforceCheck = showDoorReinforce ? canReinforceDoor(s) : null;
     const waitingCoop = sleeping && s.player.skipNightConfirmed && s.coopPartySize > 1;
-    const holdPct =
-      sleeping && this.interactHeld && !this.interactHoldTriggered
-        ? Math.min(100, Math.round((this.interactHoldSec / HOLD_SKIP_NIGHT_SEC) * 100))
+
+    const bedHoldProg =
+      sleeping && this.interactHoldMode === 'sleep' && !this.interactHoldTriggered
+        ? Math.min(1, this.interactHoldSec / HOLD_SKIP_NIGHT_SEC)
         : 0;
 
-    const bedScreenX = Math.round(sh.bedX - camX);
-    const bedScreenY = Math.round(sh.bedY - camY);
+    const wbHoldProg =
+      nearWb && this.interactHoldMode === 'bench' && this.interactHoldTargetId === nearWb.id && !this.interactHoldTriggered
+        ? Math.min(1, this.interactHoldSec / HOLD_PICKUP_BENCH_SEC)
+        : 0;
+
+    const bedX = nearBed ? nearBed.x : sh.bedX;
+    const bedY = nearBed ? nearBed.y : sh.bedY;
+    const bedScreenX = Math.round(bedX - camX);
+    const bedScreenY = Math.round(bedY - camY);
     const chestScreenX = Math.round(sh.chestX - camX);
     const chestScreenY = Math.round(sh.chestY - camY);
     const doorScreenX = Math.round(sh.doorX - camX);
     const doorScreenY = Math.round(sh.doorY - camY + 6);
+    const wbScreenX = nearWb ? Math.round(nearWb.x - camX) : 0;
+    const wbScreenY = nearWb ? Math.round(nearWb.y - camY - 22) : 0;
+    const playerScreenX = Math.round(s.player.x - camX);
+    const playerScreenY = Math.round(s.player.y - camY - 40);
 
-    const structKey = `${showBed}|${nearChest}|${sleeping}|${waitingCoop}|${s.coopSkipReadyCount}/${s.coopPartySize}|${showDoor}|${repairCheck.ok}|${repairCheck.hasHammer}|${repairCheck.hasMaterials}|${interactLabel}`;
+    const structKey = [
+      showBed,
+      nearChest,
+      nearWb?.id ?? '',
+      holdingBench,
+      sleeping,
+      waitingCoop,
+      `${s.coopSkipReadyCount}/${s.coopPartySize}`,
+      showDoorRepair,
+      showDoorReinforce,
+      repairCheck?.ok,
+      repairCheck?.hasHammer,
+      repairCheck?.extraIronCost,
+      reinforceCheck?.ok,
+      reinforceCheck?.hasIronHammer,
+      reinforceCheck?.hasHammerDurability,
+      reinforceCheck?.hasIron,
+      interactLabel,
+    ].join('|');
+
     if (structKey !== this.lastWorldOverlayKey) {
       this.lastWorldOverlayKey = structKey;
       let html = '';
+
       if (showBed) {
         html += `
           <div class="g2-world-anchor g2-bed-prompt" id="g2BedAnchor" style="left:${bedScreenX}px;top:${bedScreenY}px">
-            <div class="g2-keycap-badge ${sleeping ? 'sleeping' : ''}" id="g2BedKeyBadge">
-              <span>${interactLabel}</span>
-            </div>
-            <div class="g2-hold-track" id="g2HoldTrack" style="display:${holdPct > 0 ? 'block' : 'none'}">
-              <div class="g2-hold-fill" id="g2HoldFill" style="width:${holdPct}%"></div>
+            <div class="g2-hold-ring-wrap">
+              ${makeCircularRingSvg(bedHoldProg, true)}
+              <div class="g2-keycap-badge ${sleeping ? 'sleeping' : ''}"><span>${interactLabel}</span></div>
             </div>
             ${waitingCoop ? `<div class="g2-coop-wait">⏳ ${s.coopSkipReadyCount}/${s.coopPartySize}</div>` : ''}
           </div>
         `;
       }
+
+      if (nearWb) {
+        html += `
+          <div class="g2-world-anchor" id="g2WbAnchor" style="left:${wbScreenX}px;top:${wbScreenY}px">
+            <div class="g2-hold-ring-wrap">
+              ${makeCircularRingSvg(wbHoldProg, false)}
+              <div class="g2-keycap-badge"><span>${interactLabel}</span></div>
+            </div>
+            <div class="g2-world-subhint">短按使用 · 长按收回</div>
+          </div>
+        `;
+      } else if (holdingBench) {
+        html += `
+          <div class="g2-world-anchor" id="g2PlaceBenchAnchor" style="left:${playerScreenX}px;top:${playerScreenY}px">
+            <div class="g2-world-subhint">[${interactLabel}] 放置${ITEM_META[mainItem!.itemId].name}</div>
+          </div>
+        `;
+      }
+
       if (nearChest) {
         html += `
           <div class="g2-world-anchor" id="g2ChestAnchor" style="left:${chestScreenX}px;top:${chestScreenY}px">
@@ -735,55 +1402,97 @@ export class DoomsdayApp {
           </div>
         `;
       }
+
       if (showDoor) {
-        const doorText = !repairCheck.hasHammer
-          ? `[${interactLabel}] 🔨 需手持锤子`
-          : `[${interactLabel}] 🔨 ${cfg.material.repairDoorWoodCost}木 ${cfg.material.repairDoorStoneCost}石 (-${cfg.weapon.hammerRepairDurCost}耐)`;
-        html += `
-          <div class="g2-world-anchor" id="g2DoorAnchor" style="left:${doorScreenX}px;top:${doorScreenY}px">
+        let buttonsHtml = '';
+        if (showDoorRepair && repairCheck) {
+          const extraTxt = repairCheck.extraIronCost > 0 ? ` ${repairCheck.extraIronCost}铁` : '';
+          const doorText = !repairCheck.hasHammer
+            ? `[${interactLabel}] 🔨 需手持锤子`
+            : `[${interactLabel}] 🔨 ${cfg.material.repairDoorWoodCost}木 ${cfg.material.repairDoorStoneCost}石${extraTxt}`;
+          buttonsHtml += `
             <button id="g2RepairWorldBtn" class="g2-world-btn ${repairCheck.ok ? '' : 'dimmed'}">
               ${doorText}
             </button>
+          `;
+        }
+        if (showDoorReinforce && reinforceCheck) {
+          const keyPrefix = showDoorRepair ? '' : `[${interactLabel}] `;
+          const reinforceTxt = !reinforceCheck.hasIronHammer
+            ? `${keyPrefix}🛡️ 加固(需铁锤)`
+            : !reinforceCheck.hasHammerDurability
+            ? `${keyPrefix}🛡️ 铁锤耐久不足(${reinforceCheck.durCost})`
+            : `${keyPrefix}🛡️ 加固大门(${reinforceCheck.ironCost}铁)`;
+          buttonsHtml += `
+            <button id="g2ReinforceWorldBtn" class="g2-world-btn reinforce ${reinforceCheck.ok ? '' : 'dimmed'}">
+              ${reinforceTxt}
+            </button>
+          `;
+        }
+
+        html += `
+          <div class="g2-world-anchor" id="g2DoorAnchor" style="left:${doorScreenX}px;top:${doorScreenY}px">
+            <div class="g2-door-btn-row">${buttonsHtml}</div>
           </div>
         `;
       }
+
       overlay.innerHTML = html;
 
       overlay.querySelector('#g2RepairWorldBtn')?.addEventListener('click', (e) => {
         e.stopPropagation();
+        const prevDur = this.state.safeHouse.durability;
         const res = repairSafeHouseDoor(this.state);
         if (res.message) this.showToast(res.message);
         this.flushPendingSounds();
-        if (res.ok) this.persist();
+        if (res.ok) {
+          if (this.isCoopGuest()) this.coopSession!.sendGuestDoorRepair(this.state.safeHouse.durability - prevDur);
+          this.persist();
+        }
+        this.syncHud();
+      });
+
+      overlay.querySelector('#g2ReinforceWorldBtn')?.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const res = reinforceSafeHouseDoor(this.state);
+        if (res.message) this.showToast(res.message);
+        this.flushPendingSounds();
+        if (res.ok) {
+          if (this.isCoopGuest()) this.coopSession!.sendGuestDoorReinforce();
+          this.persist();
+        }
         this.syncHud();
       });
     } else {
-      const bedAnchor = overlay.querySelector<HTMLElement>('#g2BedAnchor');
-      if (bedAnchor) {
-        bedAnchor.style.left = `${bedScreenX}px`;
-        bedAnchor.style.top = `${bedScreenY}px`;
-      }
-      const chestAnchor = overlay.querySelector<HTMLElement>('#g2ChestAnchor');
-      if (chestAnchor) {
-        chestAnchor.style.left = `${chestScreenX}px`;
-        chestAnchor.style.top = `${chestScreenY}px`;
-      }
-      const holdTrack = overlay.querySelector<HTMLElement>('#g2HoldTrack');
-      const holdFill = overlay.querySelector<HTMLElement>('#g2HoldFill');
-      if (holdTrack && holdFill) {
-        holdTrack.style.display = holdPct > 0 ? 'block' : 'none';
-        holdFill.style.width = `${holdPct}%`;
-      }
-      const doorAnchor = overlay.querySelector<HTMLElement>('#g2DoorAnchor');
-      if (doorAnchor) {
-        doorAnchor.style.left = `${doorScreenX}px`;
-        doorAnchor.style.top = `${doorScreenY}px`;
-      }
+      const moveEl = (sel: string, x: number, y: number) => {
+        const el = overlay.querySelector<HTMLElement>(sel);
+        if (el) {
+          el.style.left = `${x}px`;
+          el.style.top = `${y}px`;
+        }
+      };
+      moveEl('#g2BedAnchor', bedScreenX, bedScreenY);
+      moveEl('#g2ChestAnchor', chestScreenX, chestScreenY);
+      moveEl('#g2DoorAnchor', doorScreenX, doorScreenY);
+      moveEl('#g2WbAnchor', wbScreenX, wbScreenY);
+      moveEl('#g2PlaceBenchAnchor', playerScreenX, playerScreenY);
+
+      const updateRing = (anchorSel: string, prog: number) => {
+        const svg = overlay.querySelector<SVGSVGElement>(`${anchorSel} .g2-hold-ring-svg`);
+        const fg = overlay.querySelector<SVGCircleElement>(`${anchorSel} .g2-hold-ring-fg`);
+        if (!svg || !fg) return;
+        svg.style.display = prog > 0.01 ? 'block' : 'none';
+        fg.setAttribute('stroke-dashoffset', (RING_CIRCUMFERENCE * (1 - prog)).toFixed(2));
+      };
+      updateRing('#g2BedAnchor', bedHoldProg);
+      updateRing('#g2WbAnchor', wbHoldProg);
     }
   }
 
+  // ==================== SLOTS & HUD ====================
+
   private renderSlotHtml(
-    addr: SlotAddress,
+    addr: ExtendedSlotAddress,
     stack: ItemStack | null,
     opts?: { keyLabel?: string; selected?: boolean; draggable?: boolean }
   ): string {
@@ -846,17 +1555,28 @@ export class DoomsdayApp {
     const pauseKeyLbl = formatKeyCodeLabel(this.settings.keys.pause);
     const swapKeyLbl = formatKeyCodeLabel(this.settings.keys.swapHand);
 
-    // 1. Floating Topbar (DOM-stable action buttons; only update left status chips & hotkey labels!)
     if (topbar) {
       topbar.style.display = 'flex';
       const topChips = topbar.querySelector<HTMLElement>('#g2TopChips');
       if (topChips) {
+        const doorStatusChip =
+          s.safeHouse.durability <= 0
+            ? `<span class="g2-chip danger">🚨 房门已破损</span>`
+            : s.safeHouse.reinforced
+            ? `<span class="g2-chip reinforced">${p.inSafeZone ? '🏠 安全屋 · ' : ''}🛡️ 已加固 ${s.safeHouse.durability}/${s.safeHouse.maxDurability}</span>`
+            : p.inSafeZone
+            ? `<span class="g2-chip safe">🏠 安全屋 · 房门 ${s.safeHouse.durability}/${s.safeHouse.maxDurability}</span>`
+            : `<span class="g2-chip danger">⚠️ 村落危险区 · 房门 ${s.safeHouse.durability}/${s.safeHouse.maxDurability}</span>`;
+
+        const coopChip = this.coopSession
+          ? `<span class="g2-chip coop">🌐 房间 ${this.coopSession.roomCode} (${s.coopPartySize}/${MAX_COOP_PLAYERS} · ${this.isCoopHost() ? '房主' : '队友'})</span>`
+          : '';
+
         topChips.innerHTML = `
           <span class="g2-chip ${night ? 'night' : 'day'}">${night ? '🌙' : '☀️'} 第 ${s.day} 天 · ${clk.phase} ${clk.remainingText}</span>
-          <span class="g2-chip ${p.inSafeZone && s.safeHouse.durability > 0 ? 'safe' : 'danger'}">
-            ${p.inSafeZone && s.safeHouse.durability > 0 ? `🏠 安全屋 · 房门 ${s.safeHouse.durability}/${s.safeHouse.maxDurability}` : s.safeHouse.durability <= 0 ? '🚨 房门已破损' : '⚠️ 村落危险区'}
-          </span>
+          ${doorStatusChip}
           <span class="g2-chip">🧟 丧尸 ${s.zombies.length} · 击杀 ${s.kills}</span>
+          ${coopChip}
           ${p.poison ? `<span class="g2-chip poison">☠️ 中毒 ${Math.ceil(p.poison.remainingSec)}s</span>` : ''}
           ${isGame2TunerConnected() ? `<span class="g2-chip tuner">🔧 修改器已连</span>` : ''}
         `;
@@ -869,7 +1589,6 @@ export class DoomsdayApp {
       if (pauseBtn && pauseBtn.textContent !== expectedPause) pauseBtn.textContent = expectedPause;
     }
 
-    // 2. Immersive Bottom HUD (1-9 hotbar + R off-hand = 10 quick slots!)
     if (bottomHud) {
       const mainItem = getActiveMainHandItem(p);
       const offItem = p.equipment.offHand;
@@ -955,6 +1674,8 @@ export class DoomsdayApp {
     }
   }
 
+  // ==================== MODAL RENDERERS ====================
+
   private renderSettingsModalHtml(): string {
     const s = this.settings;
     const actionRows: Array<{ field: Exclude<keyof Game2Keybindings, 'hotbar'>; label: string }> = [
@@ -962,7 +1683,7 @@ export class DoomsdayApp {
       { field: 'moveDown', label: '向下移动' },
       { field: 'moveLeft', label: '向左移动' },
       { field: 'moveRight', label: '向右移动' },
-      { field: 'interact', label: '互动 / 睡觉 / 修门' },
+      { field: 'interact', label: '互动 / 睡觉 / 工作台 / 修门' },
       { field: 'swapHand', label: '切换主副手' },
       { field: 'openBag', label: '打开背包' },
       { field: 'pause', label: '暂停游戏' },
@@ -1054,27 +1775,27 @@ export class DoomsdayApp {
           <div class="mc-win-head">
             <div>
               <div class="mc-win-title">📖 游戏说明 · 末日孤村生存指南</div>
-              <div class="mc-win-sub">昼夜交替 · 搜刮物资 · 守护安全屋</div>
+              <div class="mc-win-sub">4 倍随机村落 · 圆形雷达 · 三级工作台 · 加固大门 · 3 人联机</div>
             </div>
             <button id="g2CloseSubModal" class="g2-btn">关闭</button>
           </div>
 
           <div class="g2-guide-body">
             <div class="g2-guide-card">
-              <h4>1. 生存核心指标</h4>
-              <p>随时关注底部的 <strong>生命、精神、水分、食物</strong> 四项状态：任意一项归零即生存失败。每昼夜各 10 分钟；白昼出门搜刮，入夜后丧尸刷新与索敌翻倍。</p>
+              <h4>1. 随机大地图、丧尸听力与死亡重生</h4>
+              <p>村落面积扩大至 <strong>4 倍（144×144）</strong>，民房每次开局随机刷新，右上角提供<strong>圆形小地图</strong>（含安全屋方向标）。丧尸拥有<strong>无视障碍的 3 格听力</strong>与智能绕障寻路。角色死亡不再直接结束游戏：<strong>安全区内死亡物品掉落地面，安全区外死亡清空随身物品</strong>，点击重生即在安全区复活；但<strong>安全区大门耐久归零则游戏结束</strong>！</p>
             </div>
             <div class="g2-guide-card">
-              <h4>2. 安全屋、储物箱与修门</h4>
-              <p>回到安全屋后<strong>丧尸会立刻去仇恨并游荡</strong>，屋内持续回血但房门每分钟掉 1 点耐久。靠近床按 <strong>${fKey}</strong> 睡觉/起床，夜晚<strong>长按 ${fKey} 2 秒</strong>跳过黑夜。靠近右上角木箱按 <strong>${fKey}</strong> 打开 <strong>10×5（50格）储物箱</strong>。修理房门必须<strong>手持锤子</strong>并消耗 10 木材 + 10 石头 + 2 锤子耐久。</p>
+              <h4>2. 废弃车辆、三级工具、工作台与合成表</h4>
+              <p>手持<strong>锤子</strong>敲击废弃车辆 8 下可拆得 <strong>3 份铁</strong>（木/石/铁三级工具属性、耐久、采集效率为 1× / 2× / 3×）。在背包 2×2 合成台放入 <strong>40 份木/石/铁（每格 10 份）</strong>可合成木质(3×3)、石质(3×3)、铁质(5×5)工作台。手持工作台按 <strong>${fKey}</strong> 放置，对着工作台短按 <strong>${fKey}</strong> 打开并可用左侧<strong>合成表一键摆料</strong>，长按 <strong>${fKey}</strong> 读满圆环即可收回。任意受损工具 + 1 份对应材料可修复 25% 耐久！</p>
             </div>
             <div class="g2-guide-card">
-              <h4>3. 破损民房搜刮、采集与合成</h4>
-              <p>村落分布有双开口无门的多房间破损民房（二室/三室/四室），玩家与丧尸均可自由进出；<strong>厨房每天有概率刷新食物或水，卧室有概率刷新护甲、武器、木斧、木镐及 1% 概率刷新锤子</strong>（次日清空重刷）。手持<strong>木斧</strong>砍树 3 下掉 10 木材，手持<strong>木镐</strong>挖石头 5 下掉 10 石头。按 <strong>${eKey}</strong> 打开 10×2 背包与 2×2 合成台（2~4 件同款武器/胸甲合成耐久 ×1.25）。</p>
+              <h4>3. 安全屋、加固大门与多人联机（上限 3 人）</h4>
+              <p>使用 <strong>铁锤（扣 5 耐久）+ 20 份铁</strong>可加固安全区大门：<strong>加固后免疫随时间自然掉耐久</strong>（后续破门怪/尸潮仍可造成伤害；加固后的门修复时需额外加 5 份铁）。点击主菜单「<strong>多人联机</strong>」可创建 5 位房间号或直接点击在线房间随时加入，联机安全屋配备 3 张床，丧尸总上限翻倍且优先锁定最近或击伤自己的玩家，房主每 10 分钟及退出时自动保存联机进度。</p>
             </div>
             <div class="g2-guide-card">
               <h4>4. 基础操作（可在「游戏设置」自定义）</h4>
-              <p>移动：<strong>${moveTxt}</strong> ｜ 攻击：<strong>鼠标左键</strong> ｜ 吃喝/穿戴：<strong>鼠标右键</strong> ｜ 快捷栏：<strong>1~9</strong> ｜ 主副手切换：<strong>${rKey}</strong> ｜ 互动/睡觉/修门：<strong>${fKey}</strong> ｜ 背包：<strong>${eKey}</strong> ｜ 暂停：<strong>${pKey}</strong></p>
+              <p>移动：<strong>${moveTxt}</strong> ｜ 攻击/采集：<strong>鼠标左键</strong> ｜ 吃喝/穿戴/背包拆堆：<strong>鼠标右键</strong> ｜ 快捷栏：<strong>1~9</strong> ｜ 主副手切换：<strong>${rKey}</strong> ｜ 互动/睡觉/长按跳夜/放收工作台/修门加固：<strong>${fKey}</strong> ｜ 背包：<strong>${eKey}</strong> ｜ 暂停：<strong>${pKey}</strong></p>
             </div>
           </div>
 
@@ -1095,6 +1816,127 @@ export class DoomsdayApp {
           <div class="g2-confirm-actions">
             <button id="g2CancelResetBtn" class="g2-btn">取消</button>
             <button id="g2ConfirmResetBtn" class="g2-btn danger-btn">确认重开</button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  private renderCoopLobbyRoomsHtml(): string {
+    if (this.lobbyRooms.length === 0) {
+      return `<div class="mc-win-sub" style="padding:14px 6px;text-align:center">暂无搜索到在线房间 · 可在左侧创建房间或输入好友房间号加入</div>`;
+    }
+    return this.lobbyRooms
+      .map((r) => {
+        const full = r.playerCount >= r.maxPlayers;
+        return `
+          <div class="g2-room-item">
+            <div class="g2-room-item-meta">
+              <div><strong>房间 ${r.roomCode}</strong> · ${r.hostName} ${r.reinforced ? '🛡️' : ''}</div>
+              <div>第 ${r.day} 天 · ${r.phase} ｜ 人数 <strong>${r.playerCount}/${r.maxPlayers}</strong></div>
+            </div>
+            <button class="g2-btn primary" data-join-listed-room="${r.roomCode}" ${full ? 'disabled' : ''}>
+              ${full ? '已满' : '加入'}
+            </button>
+          </div>
+        `;
+      })
+      .join('');
+  }
+
+  private refreshLobbyRoomListDom(): void {
+    const listEl = this.root.querySelector<HTMLElement>('#g2LobbyRoomList');
+    if (!listEl) return;
+    listEl.innerHTML = this.renderCoopLobbyRoomsHtml();
+    listEl.querySelectorAll<HTMLButtonElement>('[data-join-listed-room]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const code = btn.dataset.joinListedRoom ?? '';
+        void this.joinCoopRoom(code);
+      });
+    });
+  }
+
+  private renderCoopLobbyModalHtml(): string {
+    const savedCoops = game2SaveStore.listCoopSaves().filter((c) => c.activeRun !== null);
+    const coopAutos = game2SaveStore.listCoopAutoSlots().filter((s): s is Game2SaveSlotEntry => s !== null);
+
+    const savedCoopRows = savedCoops
+      .slice(0, 3)
+      .map(
+        (c) => `
+          <div class="g2-room-item">
+            <div class="g2-room-item-meta">
+              <div><strong>${c.slotName}</strong></div>
+              <div>第 ${c.activeRun!.day} 天 · ${c.updatedAt}</div>
+            </div>
+            <button class="g2-btn" data-resume-coop-slot="${c.slotId}">继续开房</button>
+          </div>
+        `
+      )
+      .join('');
+
+    const autoCoopRows = coopAutos
+      .map(
+        (a) => `
+          <div class="g2-room-item">
+            <div class="g2-room-item-meta">
+              <div><strong>联机${a.label}</strong> · 第 ${a.day} 天 (${a.phase})</div>
+              <div>${a.savedAt}</div>
+            </div>
+            <button class="g2-btn" data-resume-coop-auto="${a.slotIndex}">读取开房</button>
+          </div>
+        `
+      )
+      .join('');
+
+    return `
+      <div class="mc-backdrop" id="g2CoopLobbyBackdrop">
+        <div class="g2-panel-modal" style="width:700px">
+          <div class="mc-win-head">
+            <div>
+              <div class="mc-win-title">🌐 多人联机（最多 ${MAX_COOP_PLAYERS} 人 · 随时加入）</div>
+              <div class="mc-win-sub">联机安全屋默认 3 张床 · 丧尸总上限翻倍 · 进度保存在房主端（含每 10 分钟自动存档）</div>
+            </div>
+            <button id="g2CloseSubModal" class="g2-btn">返回</button>
+          </div>
+
+          <div class="g2-input-row" style="margin-bottom:10px">
+            <span class="mc-win-sub" style="font-size:12px;white-space:nowrap">幸存者昵称：</span>
+            <input id="g2CoopNickInput" class="g2-text-input" maxlength="14" value="${this.playerNickname}" placeholder="输入你的昵称" />
+          </div>
+
+          ${this.lobbyBusyMsg ? `<div class="g2-menu-save-hint" style="margin:6px 0">${this.lobbyBusyMsg}</div>` : ''}
+
+          <div class="g2-coop-grid">
+            <div class="g2-coop-card">
+              <div class="g2-sec-title">🏠 创建房间（房主）</div>
+              <div class="mc-win-sub">房间号可手动输入，默认随机 5 位数字</div>
+              <div class="g2-input-row">
+                <input id="g2CreateRoomCodeInput" class="g2-text-input" maxlength="10" value="${this.createRoomCode}" placeholder="5位房间号" />
+                <button id="g2RandCodeBtn" class="g2-btn" type="button">🎲 随机</button>
+              </div>
+              <button id="g2CreateRoomBtn" class="g2-btn primary" type="button" style="padding:8px 12px">
+                ✨ 创建新联机房间
+              </button>
+              ${
+                savedCoopRows || autoCoopRows
+                  ? `<div class="mc-win-sub" style="margin-top:4px">房主联机存档（退出自动保存 + 10 分钟自动存档）：</div>
+                     <div class="g2-room-list" style="max-height:110px">${savedCoopRows}${autoCoopRows}</div>`
+                  : `<div class="mc-win-sub">房主退出时会自动关闭房间并保存联机存档。</div>`
+              }
+            </div>
+
+            <div class="g2-coop-card">
+              <div class="g2-sec-title">🚪 加入房间（支持中途加入）</div>
+              <div class="g2-input-row">
+                <input id="g2JoinRoomCodeInput" class="g2-text-input" maxlength="10" value="${this.joinRoomCodeInput}" placeholder="输入好友房间号" />
+                <button id="g2JoinRoomBtn" class="g2-btn primary" type="button">加入</button>
+              </div>
+              <div class="mc-win-sub">当前在线房间列表（点击即可直接加入）：</div>
+              <div class="g2-room-list" id="g2LobbyRoomList">
+                ${this.renderCoopLobbyRoomsHtml()}
+              </div>
+            </div>
           </div>
         </div>
       </div>
@@ -1219,21 +2061,22 @@ export class DoomsdayApp {
     const saved = game2SaveStore.loadSolo();
     const hasSave = saved.activeRun !== null;
     const subInfo = hasSave
-      ? `上次未结束对局：第 ${saved.activeRun!.day} 天 · 击杀 ${saved.activeRun!.kills} 只丧尸`
-      : '暂无进行中对局 · 点击「开始游戏」踏入末日新手村';
+      ? `上次未结束单人局：第 ${saved.activeRun!.day} 天 · 击杀 ${saved.activeRun!.kills} 只丧尸`
+      : '暂无进行中单人局 · 点击「开始游戏」或「多人联机」踏入末日孤村';
 
     return `
       <div class="g2-menu-backdrop">
         <div class="g2-menu-card">
           <div class="g2-menu-badge">POST-APOCALYPTIC SURVIVAL</div>
           <h1 class="g2-menu-title">末日孤村</h1>
-          <div class="g2-menu-sub">Doomsday Village · 单人孤村生存</div>
+          <div class="g2-menu-sub">Doomsday Village · 单人 / 3人联机生存</div>
           <div class="g2-menu-save-hint">${subInfo}</div>
 
           <div class="g2-menu-btns">
             <button id="g2MenuContinueBtn" class="g2-menu-btn primary" ${hasSave ? '' : 'disabled'}>▶️ 继续游戏</button>
             <button id="g2MenuStartBtn" class="g2-menu-btn">🎮 开始游戏</button>
             <button id="g2MenuLoadBtn" class="g2-menu-btn">📂 读取存档</button>
+            <button id="g2MenuCoopBtn" class="g2-menu-btn">🌐 多人联机</button>
             <button id="g2MenuSettingsBtn" class="g2-menu-btn">⚙️ 游戏设置</button>
             <button id="g2MenuGuideBtn" class="g2-menu-btn">📖 游戏说明</button>
           </div>
@@ -1243,66 +2086,241 @@ export class DoomsdayApp {
   }
 
   private renderPauseMenuHtml(): string {
+    const coopHint = this.coopSession
+      ? ` ｜ 联机房间 ${this.coopSession.roomCode} (${this.isCoopHost() ? '退出将关闭房间并存档' : '队友'})`
+      : '';
     return `
       <div class="mc-backdrop" id="g2PauseBackdrop">
         <div class="g2-menu-card pause-card">
           <h2 class="g2-pause-title">⏸️ 游戏已暂停</h2>
-          <div class="g2-menu-sub">第 ${this.state.day} 天 · 击杀 ${this.state.kills} 只丧尸</div>
+          <div class="g2-menu-sub">第 ${this.state.day} 天 · 击杀 ${this.state.kills} 只丧尸${coopHint}</div>
           <div class="g2-menu-btns">
             <button id="g2PauseResumeBtn" class="g2-menu-btn primary">▶️ 继续游戏</button>
-            <button id="g2PauseSaveBtn" class="g2-menu-btn">💾 手动存档</button>
-            <button id="g2PauseLoadBtn" class="g2-menu-btn">📂 读取存档</button>
+            ${
+              !this.coopSession
+                ? `<button id="g2PauseSaveBtn" class="g2-menu-btn">💾 手动存档</button>
+                   <button id="g2PauseLoadBtn" class="g2-menu-btn">📂 读取存档</button>`
+                : this.isCoopHost()
+                ? `<button id="g2PauseSaveCoopBtn" class="g2-menu-btn">💾 保存联机存档</button>`
+                : ''
+            }
             <button id="g2PauseSettingsBtn" class="g2-menu-btn">⚙️ 游戏设置</button>
             <button id="g2PauseGuideBtn" class="g2-menu-btn">📖 游戏说明</button>
-            <button id="g2PauseMainMenuBtn" class="g2-menu-btn">🏠 返回主菜单</button>
+            <button id="g2PauseMainMenuBtn" class="g2-menu-btn">🏠 ${this.isCoopHost() ? '关闭房间并返回主菜单' : '返回主菜单'}</button>
           </div>
         </div>
       </div>
     `;
   }
 
+  private renderWorkbenchModalHtml(wb: PlacedWorkbench): string {
+    const p = this.state.player;
+    const dim = wb.tier === 3 ? 5 : 3;
+    const recipes = getRecipesForBenchTier(wb.tier);
+    const evalRes = evaluateCraftingGrid(this.benchGrid, dim, wb.tier);
+    const craftPreview = evalRes?.output ?? null;
+    const swapKeyLbl = formatKeyCodeLabel(this.settings.keys.swapHand);
+    const interactLbl = formatKeyCodeLabel(this.settings.keys.interact);
+    const tierTitle =
+      wb.tier === 1
+        ? '🪵 木质工作台（3×3 · 一级工具）'
+        : wb.tier === 2
+        ? '🪨 石质工作台（3×3 · 一/二级工具）'
+        : '⛓️ 铁质工作台（5×5 · 全三级工具）';
+
+    const recipeButtonsHtml = recipes
+      .map((rec: CraftRecipeDef) => {
+        const affordable = canAffordRecipe(p, this.benchGrid, rec);
+        const total = getRecipeTotalMaterialCost(rec);
+        const matShort = rec.material === 'wood' ? '木' : rec.material === 'stone' ? '石' : '铁';
+        return `
+          <button class="wb-recipe-btn ${affordable ? 'can-craft' : 'lacking'}"
+            data-recipe-id="${rec.id}"
+            title="${ITEM_META[rec.outputItemId].name}：需要 ${total}${matShort}（点击自动摆放到合成台）">
+            <div class="wb-recipe-icon">${ITEM_SVG[rec.outputItemId]}</div>
+            <span class="wb-recipe-name">${ITEM_META[rec.outputItemId].name}</span>
+            <span class="wb-recipe-cost">${total}${matShort}</span>
+          </button>
+        `;
+      })
+      .join('');
+
+    const benchGridHtml = this.benchGrid
+      .map((st, idx) => this.renderSlotHtml({ loc: 'bench', index: idx }, st, { draggable: true }))
+      .join('');
+
+    const backpackHtml = p.backpack
+      .map((st, idx) => this.renderSlotHtml({ loc: 'backpack', index: idx }, st, { draggable: true }))
+      .join('');
+
+    const hotbarHtml = p.hotbar
+      .map((st, idx) =>
+        this.renderSlotHtml({ loc: 'hotbar', index: idx }, st, {
+          keyLabel: formatKeyCodeLabel(this.settings.keys.hotbar[idx]),
+          selected: idx === p.selectedHotbarIndex,
+          draggable: true,
+        })
+      )
+      .join('');
+
+    return `
+      <div class="mc-backdrop" id="mcBenchBackdrop">
+        <div class="mc-window bench-window">
+          <div class="mc-win-head">
+            <div>
+              <div class="mc-win-title">${tierTitle}</div>
+              <div class="mc-win-sub">点击左侧合成表一键摆料 · 支持平移/镜像 · 也支持 1 份对应材料修复工具 +25% 耐久 · 右键材料可拆半</div>
+            </div>
+            <button id="mcBenchCloseBtn" class="g2-btn">关闭 (${interactLbl})</button>
+          </div>
+
+          <div class="wb-main-area">
+            <div class="wb-recipe-book">
+              <div class="mc-section-lbl"><span>📖 合成表</span><span>${recipes.length} 项</span></div>
+              <div class="wb-recipe-grid">${recipeButtonsHtml}</div>
+            </div>
+
+            <div class="wb-craft-stage">
+              <span class="mc-win-sub">${dim}×${dim} 合成网格（拖拽摆放或点击左侧图标自动排列）</span>
+              <div class="mc-craft-row">
+                <div class="${dim === 5 ? 'wb-grid-5' : 'wb-grid-3'}">${benchGridHtml}</div>
+                <span class="mc-craft-arrow">➔</span>
+                <button id="mcBenchOutputBtn" class="mc-slot mc-craft-output"
+                  title="${craftPreview ? `点击领取：${ITEM_META[craftPreview.itemId].name}${craftPreview.durability !== undefined ? ` (${craftPreview.durability}/${craftPreview.maxDurability})` : ''}` : '摆好材料即可合成或修复'}">
+                  ${
+                    craftPreview
+                      ? `<div class="mc-slot-svg">${ITEM_SVG[craftPreview.itemId]}</div>
+                         ${craftPreview.durability !== undefined ? `<span class="mc-slot-count" style="color:#fef08a">${craftPreview.durability}</span>` : ''}`
+                      : `<span class="mc-win-sub">成品</span>`
+                  }
+                </button>
+              </div>
+              <button id="mcBenchClearBtn" class="g2-btn" type="button" style="font-size:11px">↺ 收回网格内材料</button>
+            </div>
+          </div>
+
+          <div class="mc-section-lbl"><span>主背包（10×2 = 20 格）</span><span>右键材料拆半 · 拖拽至工作台</span></div>
+          <div class="mc-backpack-grid">${backpackHtml}</div>
+
+          <div class="mc-section-lbl"><span>快捷物品栏（副手 ${swapKeyLbl} + 1~9 共 10 格）</span></div>
+          <div class="mc-hotbar-modal-grid">
+            ${this.renderSlotHtml({ loc: 'offHand' }, p.equipment.offHand, { keyLabel: swapKeyLbl, draggable: true })}
+            ${hotbarHtml}
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  // ==================== MODAL SYNC & DISPATCH ====================
+
   private syncModal(): void {
     const modalSlot = this.root.querySelector<HTMLElement>('#g2ModalSlot');
     if (!modalSlot) return;
 
-    // Highest priority: Sub-modals (Settings / Guide / Confirm Reset)
     if (this.subModal === 'settings') {
       modalSlot.innerHTML = this.renderSettingsModalHtml();
       this.bindSettingsModalEvents(modalSlot);
       return;
     }
+
     if (this.subModal === 'guide') {
       modalSlot.innerHTML = this.renderGuideModalHtml();
-      modalSlot.querySelector('#g2CloseSubModal')?.addEventListener('click', () => {
+      const close = () => {
         this.subModal = 'none';
         this.syncModal();
-      });
-      modalSlot.querySelector('#g2CloseGuideBtn')?.addEventListener('click', () => {
-        this.subModal = 'none';
-        this.syncModal();
-      });
+      };
+      modalSlot.querySelector('#g2CloseSubModal')?.addEventListener('click', close);
+      modalSlot.querySelector('#g2CloseGuideBtn')?.addEventListener('click', close);
       modalSlot.querySelector('#g2GuideBackdrop')?.addEventListener('click', (e) => {
-        if (e.target === e.currentTarget) {
-          this.subModal = 'none';
-          this.syncModal();
-        }
+        if (e.target === e.currentTarget) close();
       });
       return;
     }
+
     if (this.subModal === 'confirm_reset') {
       modalSlot.innerHTML = this.renderConfirmResetModalHtml();
-      modalSlot.querySelector('#g2CancelResetBtn')?.addEventListener('click', () => {
+      const cancel = () => {
         this.subModal = 'none';
         this.syncModal();
-      });
-      modalSlot.querySelector('#g2ConfirmResetBtn')?.addEventListener('click', () => {
-        this.startFreshGame();
-      });
+      };
+      modalSlot.querySelector('#g2CancelResetBtn')?.addEventListener('click', cancel);
+      modalSlot.querySelector('#g2ConfirmResetBtn')?.addEventListener('click', () => this.startFreshGame());
       modalSlot.querySelector('#g2ConfirmResetBackdrop')?.addEventListener('click', (e) => {
-        if (e.target === e.currentTarget) {
-          this.subModal = 'none';
-          this.syncModal();
+        if (e.target === e.currentTarget) cancel();
+      });
+      return;
+    }
+
+    if (this.subModal === 'coop_lobby') {
+      modalSlot.innerHTML = this.renderCoopLobbyModalHtml();
+      const close = () => {
+        this.stopLobbyBrowser();
+        this.subModal = 'none';
+        this.syncModal();
+      };
+      modalSlot.querySelector('#g2CloseSubModal')?.addEventListener('click', close);
+      modalSlot.querySelector('#g2CoopLobbyBackdrop')?.addEventListener('click', (e) => {
+        if (e.target === e.currentTarget) close();
+      });
+
+      const nickInput = modalSlot.querySelector<HTMLInputElement>('#g2CoopNickInput');
+      nickInput?.addEventListener('input', () => {
+        this.playerNickname = nickInput.value.trim() || '幸存者';
+        try {
+          window.localStorage.setItem(NICKNAME_STORAGE_KEY, this.playerNickname);
+        } catch {
+          // ignore
         }
+      });
+
+      const createInput = modalSlot.querySelector<HTMLInputElement>('#g2CreateRoomCodeInput');
+      createInput?.addEventListener('input', () => {
+        this.createRoomCode = createInput.value.trim();
+      });
+
+      const joinInput = modalSlot.querySelector<HTMLInputElement>('#g2JoinRoomCodeInput');
+      joinInput?.addEventListener('input', () => {
+        this.joinRoomCodeInput = joinInput.value.trim();
+      });
+
+      modalSlot.querySelector('#g2RandCodeBtn')?.addEventListener('click', () => {
+        this.createRoomCode = generateRandom5DigitCode();
+        if (createInput) createInput.value = this.createRoomCode;
+      });
+
+      modalSlot.querySelector('#g2CreateRoomBtn')?.addEventListener('click', () => {
+        void this.hostCoopRoom(createInput?.value ?? this.createRoomCode);
+      });
+
+      modalSlot.querySelector('#g2JoinRoomBtn')?.addEventListener('click', () => {
+        void this.joinCoopRoom(joinInput?.value ?? this.joinRoomCodeInput);
+      });
+
+      modalSlot.querySelectorAll<HTMLButtonElement>('[data-join-listed-room]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          void this.joinCoopRoom(btn.dataset.joinListedRoom ?? '');
+        });
+      });
+
+      modalSlot.querySelectorAll<HTMLButtonElement>('[data-resume-coop-slot]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const slotId = btn.dataset.resumeCoopSlot ?? '';
+          const found = game2SaveStore.listCoopSaves().find((c) => c.slotId === slotId);
+          if (found?.activeRun) {
+            void this.hostCoopRoom(createInput?.value ?? this.createRoomCode, found.activeRun);
+          }
+        });
+      });
+
+      modalSlot.querySelectorAll<HTMLButtonElement>('[data-resume-coop-auto]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const idx = Number(btn.dataset.resumeCoopAuto);
+          const entry = game2SaveStore.listCoopAutoSlots()[idx];
+          if (entry?.state) {
+            void this.hostCoopRoom(createInput?.value ?? this.createRoomCode, entry.state);
+          }
+        });
       });
       return;
     }
@@ -1379,7 +2397,6 @@ export class DoomsdayApp {
       return;
     }
 
-    // Main Menu
     if (this.screenMode === 'menu') {
       modalSlot.innerHTML = this.renderMainMenuHtml();
       modalSlot.querySelector('#g2MenuContinueBtn')?.addEventListener('click', () => this.continueGame());
@@ -1388,6 +2405,7 @@ export class DoomsdayApp {
         this.subModal = 'load_slots';
         this.syncModal();
       });
+      modalSlot.querySelector('#g2MenuCoopBtn')?.addEventListener('click', () => this.openCoopLobby());
       modalSlot.querySelector('#g2MenuSettingsBtn')?.addEventListener('click', () => {
         this.subModal = 'settings';
         this.syncModal();
@@ -1399,35 +2417,63 @@ export class DoomsdayApp {
       return;
     }
 
-    // Death screen
-    if (this.state.status === 'dead') {
+    // Gate Destroyed => GAME OVER!
+    if (this.state.status === 'gameover') {
       modalSlot.innerHTML = `
         <div class="mc-backdrop">
           <div class="g2-modal-card">
-            <h2>💀 你在末日孤村倒下了</h2>
+            <h2>🚨 安全区大门已破损 · 游戏结束</h2>
             <p>
-              死因：<strong>${this.state.deathReason}</strong><br/>
+              <strong>${this.state.deathReason || '安全区大门已被破坏，丧尸涌入安全区，游戏结束！'}</strong><br/>
               存活天数：第 <strong>${this.state.day}</strong> 天 ｜ 击杀丧尸：<strong>${this.state.kills}</strong> 只
             </p>
             <div class="g2-confirm-actions" style="margin-top:14px">
-              <button id="g2DeathMenuBtn" class="g2-btn">🏠 返回主菜单</button>
-              <button id="g2RespawnBtn" class="g2-btn primary">🔄 重新开始生存</button>
+              <button id="g2GameOverMenuBtn" class="g2-btn">🏠 返回主菜单</button>
+              ${!this.coopSession ? `<button id="g2GameOverRestartBtn" class="g2-btn primary">🔄 重新开始</button>` : ''}
             </div>
           </div>
         </div>
       `;
-      modalSlot.querySelector('#g2RespawnBtn')?.addEventListener('click', () => this.startFreshGame());
-      modalSlot.querySelector('#g2DeathMenuBtn')?.addEventListener('click', () => {
-        game2SaveStore.clearSoloRun();
+      modalSlot.querySelector('#g2GameOverRestartBtn')?.addEventListener('click', () => this.startFreshGame());
+      modalSlot.querySelector('#g2GameOverMenuBtn')?.addEventListener('click', () => {
+        if (this.coopSession) {
+          this.stopCoopSession(true);
+        } else {
+          game2SaveStore.clearSoloRun();
+        }
+        this.closeAllOverlays();
         this.screenMode = 'menu';
         this.paused = false;
-        this.bagOpen = false;
         this.syncAllUi();
       });
       return;
     }
 
-    // Pause Menu
+    // Player Death (Game does NOT end — click Respawn to revive in Safe House!)
+    if (this.state.status === 'dead') {
+      modalSlot.innerHTML = `
+        <div class="mc-backdrop">
+          <div class="g2-modal-card respawn-card">
+            <h2>💀 你倒下了</h2>
+            <p>
+              <strong>${this.state.deathReason}</strong><br/>
+              第 <strong>${this.state.day}</strong> 天 ｜ 击杀丧尸：<strong>${this.state.kills}</strong> 只<br/>
+              <span style="color:#94a3b8;font-size:12px">安全区大门仍完好，点击下方按钮即可在安全区满状态重生</span>
+            </p>
+            <div class="g2-confirm-actions" style="margin-top:14px">
+              <button id="g2RespawnSafeBtn" class="g2-btn primary">🔄 在安全区重生</button>
+            </div>
+          </div>
+        </div>
+      `;
+      modalSlot.querySelector('#g2RespawnSafeBtn')?.addEventListener('click', () => {
+        respawnPlayerInSafeHouse(this.state);
+        this.persist();
+        this.syncAllUi();
+      });
+      return;
+    }
+
     if (this.paused) {
       modalSlot.innerHTML = this.renderPauseMenuHtml();
       modalSlot.querySelector('#g2PauseResumeBtn')?.addEventListener('click', () => this.togglePause());
@@ -1435,6 +2481,10 @@ export class DoomsdayApp {
         this.pendingOverwriteSlot = null;
         this.subModal = 'save_slots';
         this.syncModal();
+      });
+      modalSlot.querySelector('#g2PauseSaveCoopBtn')?.addEventListener('click', () => {
+        this.persist();
+        this.showToast(`💾 联机房间 ${this.coopSession!.roomCode} 进度已保存`);
       });
       modalSlot.querySelector('#g2PauseLoadBtn')?.addEventListener('click', () => {
         this.subModal = 'load_slots';
@@ -1449,18 +2499,69 @@ export class DoomsdayApp {
         this.syncModal();
       });
       modalSlot.querySelector('#g2PauseMainMenuBtn')?.addEventListener('click', () => {
-        // Returning to Main Menu saves ONLY to "继续游戏", NEVER triggers Auto-Save!
-        this.persist();
+        this.closeAllOverlays();
+        if (this.coopSession) {
+          this.stopCoopSession(true);
+        } else {
+          this.persist();
+        }
         this.paused = false;
-        this.bagOpen = false;
-        this.chestOpen = false;
         this.screenMode = 'menu';
         this.syncAllUi();
       });
       return;
     }
 
-    // Safe House Storage Chest Modal (10x5 = 50 slots + Player 10x2 Backpack + 10 Quick Slots)
+    // Workbench Modal (3x3 or 5x5 + Interactive Recipe Book)
+    if (this.activeBenchId !== null) {
+      const wb = this.state.workbenches.find((w) => w.id === this.activeBenchId);
+      if (!wb) {
+        this.closeWorkbenchModal();
+        return;
+      }
+      modalSlot.innerHTML = this.renderWorkbenchModalHtml(wb);
+      modalSlot.querySelector('#mcBenchCloseBtn')?.addEventListener('click', () => this.closeWorkbenchModal());
+      modalSlot.querySelector('#mcBenchBackdrop')?.addEventListener('click', (e) => {
+        if (e.target === e.currentTarget) this.closeWorkbenchModal();
+      });
+      modalSlot.querySelector('#mcBenchClearBtn')?.addEventListener('click', () => {
+        this.returnBenchGridToInventory();
+        this.syncModal();
+        this.syncHud();
+      });
+      modalSlot.querySelector('#mcBenchOutputBtn')?.addEventListener('click', () => {
+        const dim = wb.tier === 3 ? 5 : 3;
+        const res = claimCraftingGridOutput(this.state, this.benchGrid, dim, wb.tier);
+        if (res.message) this.showToast(res.message);
+        this.flushPendingSounds();
+        this.persist();
+        this.syncModal();
+        this.syncHud();
+      });
+
+      modalSlot.querySelectorAll<HTMLButtonElement>('[data-recipe-id]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const rec = CRAFT_RECIPES.find((r) => r.id === btn.dataset.recipeId);
+          if (!rec) return;
+          const dim = wb.tier === 3 ? 5 : 3;
+          const res = autoFillWorkbenchRecipe(
+            this.state.player,
+            this.benchGrid,
+            dim,
+            rec,
+            () => `af_${this.state.nextId++}`
+          );
+          if (!res.ok && res.message) this.showToast(res.message);
+          this.syncModal();
+          this.syncHud();
+        });
+      });
+
+      this.bindInventorySlots(modalSlot, false);
+      return;
+    }
+
+    // Safe House Storage Chest Modal (10x5 = 50 slots)
     if (this.chestOpen) {
       const p = this.state.player;
       const swapKeyLbl = formatKeyCodeLabel(this.settings.keys.swapHand);
@@ -1490,7 +2591,7 @@ export class DoomsdayApp {
             <div class="mc-win-head">
               <div>
                 <div class="mc-win-title">📦 安全屋储物箱（10×5 = 50 格）</div>
-                <div class="mc-win-sub">拖拽存取/合并 · Shift+左键或双击一键存入/取出 · ${interactLbl}/Esc 关闭</div>
+                <div class="mc-win-sub">拖拽存取/合并 · Shift+左键或双击一键存入/取出 · 右键材料拆半 · ${interactLbl}/Esc 关闭</div>
               </div>
               <button id="mcChestCloseBtn" class="g2-btn">关闭 (${interactLbl})</button>
             </div>
@@ -1519,12 +2620,12 @@ export class DoomsdayApp {
       return;
     }
 
-    // Backpack Modal (10x2 main bag + 10-slot quickbar [R + 1..9])
     if (!this.bagOpen) {
       modalSlot.innerHTML = '';
       return;
     }
 
+    // Backpack Modal (10x2 main bag + 2x2 craft with quick workbench fill buttons!)
     const p = this.state.player;
     const mainItem = getActiveMainHandItem(p);
     const hasArmor = p.equipment.chestArmor !== null && (p.equipment.chestArmor.durability ?? 0) > 0;
@@ -1532,6 +2633,20 @@ export class DoomsdayApp {
     const craftPreview = evaluateCraftGrid(p.craftGrid);
     const swapKeyLbl = formatKeyCodeLabel(this.settings.keys.swapHand);
     const bagKeyLbl = formatKeyCodeLabel(this.settings.keys.openBag);
+
+    const benchRecipes2x2 = CRAFT_RECIPES.filter((r) => r.gridSize === 2);
+    const quickBenchBtnsHtml = benchRecipes2x2
+      .map((rec) => {
+        const ok = canAffordRecipe(p, p.craftGrid, rec);
+        const matShort = rec.material === 'wood' ? '40木' : rec.material === 'stone' ? '40石' : '40铁';
+        return `
+          <button class="mc-quick-bench-btn ${ok ? '' : 'lacking'}" data-quick-bench="${rec.id}"
+            title="一键摆放 ${matShort}（每格 10 份）合成${ITEM_META[rec.outputItemId].name}">
+            ${ITEM_META[rec.outputItemId].name} (${matShort})
+          </button>
+        `;
+      })
+      .join('');
 
     const craftGridHtml = p.craftGrid
       .map((st, idx) => this.renderSlotHtml({ loc: 'craft', index: idx }, st, { draggable: true }))
@@ -1557,7 +2672,7 @@ export class DoomsdayApp {
           <div class="mc-win-head">
             <div>
               <div class="mc-win-title">🎒 幸存者背包与 2×2 合成</div>
-              <div class="mc-win-sub">拖拽交换/合并 · Shift+左键或双击快捷切换 · 右键吃喝/穿戴 · ${bagKeyLbl}/Esc 关闭</div>
+              <div class="mc-win-sub">拖拽交换/合并 · Shift+左键快捷移动 · 右键食物使用 / 右键材料拆半 · ${bagKeyLbl}/Esc 关闭</div>
             </div>
             <button id="mcCloseBtn" class="g2-btn">关闭 (${bagKeyLbl})</button>
           </div>
@@ -1578,23 +2693,24 @@ export class DoomsdayApp {
             </div>
 
             <div class="mc-craft-area">
-              <span class="mc-win-sub">2×2 同款装备/武器合成（2~4件总耐久 ×1.25）</span>
+              <span class="mc-win-sub">2×2 合成工作台(10×4) / 同款合并(×1.25) / 1材料修工具(+25%)</span>
               <div class="mc-craft-row">
                 <div class="mc-craft-grid">${craftGridHtml}</div>
                 <span class="mc-craft-arrow">➔</span>
-                <button id="mcCraftOutputBtn" class="mc-slot mc-craft-output" title="${craftPreview ? `点击合成：${ITEM_META[craftPreview.itemId].name}（耐久 ${craftPreview.durability}/${craftPreview.maxDurability}）` : '放入 2~4 件同款武器或胸甲'}">
+                <button id="mcCraftOutputBtn" class="mc-slot mc-craft-output" title="${craftPreview ? `点击合成：${ITEM_META[craftPreview.itemId].name}${craftPreview.durability !== undefined ? `（耐久 ${craftPreview.durability}/${craftPreview.maxDurability}）` : ''}` : '放入 4×10 材料合成工作台，或同款武器/护甲，或工具+1对应材料修复'}">
                   ${
                     craftPreview
                       ? `<div class="mc-slot-svg">${ITEM_SVG[craftPreview.itemId]}</div>
-                         <span class="mc-slot-count" style="color:#fef08a">${craftPreview.durability}</span>`
+                         ${craftPreview.durability !== undefined ? `<span class="mc-slot-count" style="color:#fef08a">${craftPreview.durability}</span>` : ''}`
                       : `<span class="mc-win-sub">成品</span>`
                   }
                 </button>
               </div>
+              <div class="mc-quick-bench-row">${quickBenchBtnsHtml}</div>
             </div>
           </div>
 
-          <div class="mc-section-lbl"><span>主背包（10×2 = 20 格）</span><span>同款堆叠上限 20 · 武器/胸甲单格 1 件</span></div>
+          <div class="mc-section-lbl"><span>主背包（10×2 = 20 格）</span><span>同款堆叠上限 20 · 右键材料拆分一半</span></div>
           <div class="mc-backpack-grid">${backpackHtml}</div>
 
           <div class="mc-section-lbl"><span>快捷物品栏（副手 ${swapKeyLbl} + 1~9 共 10 格）</span></div>
@@ -1614,12 +2730,87 @@ export class DoomsdayApp {
     modalSlot.querySelector('#mcCraftOutputBtn')?.addEventListener('click', () => {
       const res = claimCraftOutput(this.state);
       if (res.message) this.showToast(res.message);
+      this.flushPendingSounds();
       this.persist();
       this.syncModal();
       this.syncHud();
     });
 
+    modalSlot.querySelectorAll<HTMLButtonElement>('[data-quick-bench]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const rec = CRAFT_RECIPES.find((r) => r.id === btn.dataset.quickBench);
+        if (!rec) return;
+        const res = autoFillWorkbenchRecipe(
+          this.state.player,
+          this.state.player.craftGrid,
+          2,
+          rec,
+          () => `af2_${this.state.nextId++}`
+        );
+        if (!res.ok && res.message) this.showToast(res.message);
+        this.syncModal();
+        this.syncHud();
+      });
+    });
+
     this.bindInventorySlots(modalSlot, false);
+  }
+
+  // ==================== EXTENDED DRAG-DROP (SUPPORTS 3x3 / 5x5 BENCH GRID!) ====================
+
+  private getExtSlot(addr: ExtendedSlotAddress): ItemStack | null {
+    if (addr.loc === 'bench') return this.benchGrid[addr.index] ?? null;
+    const p = this.state.player;
+    if (addr.loc === 'hotbar') return p.hotbar[addr.index] ?? null;
+    if (addr.loc === 'backpack') return p.backpack[addr.index] ?? null;
+    if (addr.loc === 'craft') return p.craftGrid[addr.index] ?? null;
+    if (addr.loc === 'chest') return this.state.safeHouse.chest[addr.index] ?? null;
+    if (addr.loc === 'offHand') return p.equipment.offHand;
+    return p.equipment.chestArmor;
+  }
+
+  private setExtSlot(addr: ExtendedSlotAddress, val: ItemStack | null): void {
+    if (addr.loc === 'bench') {
+      this.benchGrid[addr.index] = val;
+      return;
+    }
+    const p = this.state.player;
+    if (addr.loc === 'hotbar') p.hotbar[addr.index] = val;
+    else if (addr.loc === 'backpack') p.backpack[addr.index] = val;
+    else if (addr.loc === 'craft') p.craftGrid[addr.index] = val;
+    else if (addr.loc === 'chest') this.state.safeHouse.chest[addr.index] = val;
+    else if (addr.loc === 'offHand') p.equipment.offHand = val;
+    else p.equipment.chestArmor = val;
+  }
+
+  private moveExtSlots(from: ExtendedSlotAddress, to: ExtendedSlotAddress): { ok: boolean; message?: string } {
+    if (from.loc !== 'bench' && to.loc !== 'bench') {
+      return moveOrSwapSlots(this.state, from, to);
+    }
+    if (slotKey(from) === slotKey(to)) return { ok: false };
+    const src = this.getExtSlot(from);
+    const dst = this.getExtSlot(to);
+    if (!src) return { ok: false };
+    if (to.loc === 'chestArmor' && src.category !== 'armor') {
+      return { ok: false, message: '胸甲栏只能穿戴护甲装备！' };
+    }
+    if (from.loc === 'chestArmor' && dst && dst.category !== 'armor') {
+      return { ok: false, message: '胸甲栏只能穿戴护甲装备！' };
+    }
+    if (dst && src.itemId === dst.itemId && ITEM_META[src.itemId].stackable) {
+      const maxS = getMaxStackForItem(src.itemId);
+      const space = maxS - dst.count;
+      if (space > 0) {
+        const take = Math.min(space, src.count);
+        dst.count += take;
+        src.count -= take;
+        if (src.count <= 0) this.setExtSlot(from, null);
+        return { ok: true };
+      }
+    }
+    this.setExtSlot(to, src);
+    this.setExtSlot(from, dst);
+    return { ok: true };
   }
 
   private bindInventorySlots(modalSlot: HTMLElement, preferChest: boolean): void {
@@ -1645,27 +2836,47 @@ export class DoomsdayApp {
         e.preventDefault();
         btn.classList.remove('drag-over');
         if (!this.dragSource) return;
-        const res = moveOrSwapSlots(this.state, this.dragSource, addr);
+        const res = this.moveExtSlots(this.dragSource, addr);
         this.dragSource = null;
         if (res.message) this.showToast(res.message);
+        if (preferChest && this.coopSession) this.coopSession.sendChestSync(this.state.safeHouse.chest);
         this.persist();
         this.syncModal();
         this.syncHud();
       });
 
       btn.addEventListener('click', (e) => {
-        if (e.shiftKey) {
-          const res = quickTransferSlot(this.state, addr, preferChest);
-          if (res.message) this.showToast(res.message);
-          this.persist();
+        if (!e.shiftKey) return;
+        if (addr.loc === 'bench') {
+          const st = this.benchGrid[addr.index];
+          if (st && addItemToInventory(this.state.player, st)) {
+            this.benchGrid[addr.index] = null;
+          }
           this.syncModal();
           this.syncHud();
+          return;
         }
+        const res = quickTransferSlot(this.state, addr, preferChest);
+        if (res.message) this.showToast(res.message);
+        if (preferChest && this.coopSession) this.coopSession.sendChestSync(this.state.safeHouse.chest);
+        this.persist();
+        this.syncModal();
+        this.syncHud();
       });
 
       btn.addEventListener('dblclick', () => {
+        if (addr.loc === 'bench') {
+          const st = this.benchGrid[addr.index];
+          if (st && addItemToInventory(this.state.player, st)) {
+            this.benchGrid[addr.index] = null;
+          }
+          this.syncModal();
+          this.syncHud();
+          return;
+        }
         const res = quickTransferSlot(this.state, addr, preferChest);
         if (res.message) this.showToast(res.message);
+        if (preferChest && this.coopSession) this.coopSession.sendChestSync(this.state.safeHouse.chest);
         this.persist();
         this.syncModal();
         this.syncHud();
@@ -1673,6 +2884,34 @@ export class DoomsdayApp {
 
       btn.addEventListener('contextmenu', (e) => {
         e.preventDefault();
+        const st = this.getExtSlot(addr);
+        if (!st) return;
+
+        // Right-click on stackable material splits stack in half (super handy for 2x2 / 3x3 / 5x5 crafting!)
+        if (addr.loc === 'bench') {
+          if (ITEM_META[st.itemId].stackable && st.count >= 2) {
+            const half = Math.floor(st.count / 2);
+            const emptyIdx = this.benchGrid.findIndex((x) => x === null);
+            if (emptyIdx >= 0) {
+              st.count -= half;
+              this.benchGrid[emptyIdx] = createItemStack(`bsplit_${this.state.nextId++}`, st.itemId, half);
+              this.syncModal();
+              return;
+            }
+          }
+          return;
+        }
+
+        if (st.category === 'material' || (e.shiftKey && ITEM_META[st.itemId].stackable)) {
+          const sp = splitSlotStack(this.state, addr);
+          if (sp.ok) {
+            this.persist();
+            this.syncModal();
+            this.syncHud();
+          }
+          return;
+        }
+
         const res = useConsumableAtSlot(this.state, addr);
         if (res.ok) {
           this.persist();
