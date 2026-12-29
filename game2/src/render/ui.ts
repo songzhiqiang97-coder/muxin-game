@@ -7,7 +7,11 @@ import {
   type CompactWorldTick,
   type LobbyRoomEntry,
 } from '../coop/net';
-import { getGame2Config, isGame2TunerConnected, startGame2TunerBridge } from '../core/config';
+import {
+  GAME2_DISPLAY_VERSION,
+  isGame2TunerConnected,
+  startGame2TunerBridge,
+} from '../core/config';
 import {
   autoFillWorkbenchRecipe,
   canAffordRecipe,
@@ -34,6 +38,7 @@ import {
   formatCycleClock,
   getPlayerEffectiveAtk,
   getPlayerEffectiveDef,
+  hasActiveHammer,
   isNightTime,
   isPlayerNearChest,
   isPlayerNearDoor,
@@ -88,6 +93,7 @@ type ExtendedSlotAddress = SlotAddress | { loc: 'bench'; index: number };
 
 const HOLD_SKIP_NIGHT_SEC = 2.0;
 const HOLD_PICKUP_BENCH_SEC = 1.2;
+const HOLD_REINFORCE_DOOR_SEC = 1.5;
 const RING_CIRCUMFERENCE = 2 * Math.PI * 19; // r=19 => ~119.38
 
 const NICKNAME_STORAGE_KEY = 'muxin_game2::player_nickname';
@@ -150,10 +156,11 @@ export class DoomsdayApp {
   private toastText = '';
   private toastTimer: number | null = null;
 
-  // Hold-F state (for BOTH Bed 2.0s skip-night AND Placed Workbench 1.2s pickup!)
-  private interactHoldMode: 'none' | 'sleep' | 'bench' = 'none';
+  // Hold-F state (Bed 2.0s skip-night / Workbench 1.2s pickup / Safe House Door 1.5s reinforce!)
+  private interactHoldMode: 'none' | 'sleep' | 'bench' | 'door' = 'none';
   private interactHoldTargetId = '';
   private interactHoldSec = 0;
+  private interactHoldRawSec = 0;
   private interactHoldTriggered = false;
 
   // Multiplayer Co-op state
@@ -278,6 +285,7 @@ export class DoomsdayApp {
     this.interactHoldMode = 'none';
     this.interactHoldTargetId = '';
     this.interactHoldSec = 0;
+    this.interactHoldRawSec = 0;
     this.interactHoldTriggered = false;
   }
 
@@ -960,34 +968,18 @@ export class DoomsdayApp {
     }
 
     // 6. Near Safe House Door:
-    //    - If damaged -> F prioritizes Repair (prevents accidentally spending 20 iron!)
-    //    - If full durability & NOT reinforced -> F reinforces with Iron Hammer + 20 Iron!
+    //    - ONLY responds when holding a hammer (wood/stone/iron hammer)!
+    //    - Short press F -> repair (ONLY if damaged & has materials; silent no-op otherwise!)
+    //    - Hold F until circle fills (1.5s) -> reinforce (ONLY if holding iron_hammer & >= 20 iron & >= 5 dur; silent no-op otherwise!)
     if (isPlayerNearDoor(s)) {
-      if (s.safeHouse.durability < s.safeHouse.maxDurability) {
-        const prevDur = s.safeHouse.durability;
-        const res = repairSafeHouseDoor(s);
-        if (res.message) this.showToast(res.message);
-        this.flushPendingSounds();
-        if (res.ok) {
-          if (this.isCoopGuest()) {
-            this.coopSession!.sendGuestDoorRepair(s.safeHouse.durability - prevDur);
-          }
-          this.persist();
-        }
-        this.syncHud();
-        return;
-      }
-      if (!s.safeHouse.reinforced) {
-        const res = reinforceSafeHouseDoor(s);
-        if (res.message) this.showToast(res.message);
-        this.flushPendingSounds();
-        if (res.ok) {
-          if (this.isCoopGuest()) {
-            this.coopSession!.sendGuestDoorReinforce();
-          }
-          this.persist();
-        }
-        this.syncHud();
+      if (!hasActiveHammer(s)) return;
+      if (s.safeHouse.durability >= s.safeHouse.maxDurability && s.safeHouse.reinforced) return;
+      if (this.interactHoldMode === 'none') {
+        this.interactHoldMode = 'door';
+        this.interactHoldTargetId = 'door';
+        this.interactHoldSec = 0;
+        this.interactHoldRawSec = 0;
+        this.interactHoldTriggered = false;
       }
     }
   }
@@ -997,10 +989,12 @@ export class DoomsdayApp {
     const mode = this.interactHoldMode;
     const targetId = this.interactHoldTargetId;
     const wasTriggered = this.interactHoldTriggered;
+    const rawHeld = this.interactHoldRawSec;
 
     this.interactHoldMode = 'none';
     this.interactHoldTargetId = '';
     this.interactHoldSec = 0;
+    this.interactHoldRawSec = 0;
     this.interactHoldTriggered = false;
 
     if (wasTriggered || !this.isGameplayActive()) return;
@@ -1011,6 +1005,26 @@ export class DoomsdayApp {
     } else if (mode === 'bench') {
       const wb = this.state.workbenches.find((w) => w.id === targetId);
       if (wb) this.openWorkbenchModal(wb);
+    } else if (mode === 'door') {
+      // Short press F repairs ONLY when holding hammer, door is damaged, and materials are sufficient!
+      if (
+        rawHeld < 0.42 &&
+        isPlayerNearDoor(this.state) &&
+        hasActiveHammer(this.state) &&
+        this.state.safeHouse.durability < this.state.safeHouse.maxDurability &&
+        canRepairDoor(this.state).ok
+      ) {
+        const prevDur = this.state.safeHouse.durability;
+        const res = repairSafeHouseDoor(this.state);
+        this.flushPendingSounds();
+        if (res.ok) {
+          if (this.isCoopGuest()) {
+            this.coopSession!.sendGuestDoorRepair(this.state.safeHouse.durability - prevDur);
+          }
+          this.persist();
+          this.syncHud();
+        }
+      }
     }
   }
 
@@ -1212,7 +1226,10 @@ export class DoomsdayApp {
         }
       }
 
-      // Hold-F timers (Bed 2.0s skip night / Workbench 1.2s pickup!)
+      // Hold-F timers (Bed 2.0s skip night / Workbench 1.2s pickup / Door 1.5s reinforce!)
+      if (this.interactHoldMode !== 'none') {
+        this.interactHoldRawSec += dt;
+      }
       if (this.interactHoldMode === 'sleep' && this.state.player.isSleeping && !this.interactHoldTriggered) {
         this.interactHoldSec += dt;
         if (this.interactHoldSec >= HOLD_SKIP_NIGHT_SEC) {
@@ -1228,6 +1245,7 @@ export class DoomsdayApp {
         if (!wb || Math.hypot(this.state.player.x - wb.x, this.state.player.y - wb.y) > 90) {
           this.interactHoldMode = 'none';
           this.interactHoldSec = 0;
+          this.interactHoldRawSec = 0;
         } else {
           this.interactHoldSec += dt;
           if (this.interactHoldSec >= HOLD_PICKUP_BENCH_SEC) {
@@ -1242,9 +1260,33 @@ export class DoomsdayApp {
             this.syncHud();
           }
         }
+      } else if (this.interactHoldMode === 'door' && !this.interactHoldTriggered) {
+        if (!isPlayerNearDoor(this.state) || !hasActiveHammer(this.state)) {
+          this.interactHoldMode = 'none';
+          this.interactHoldSec = 0;
+          this.interactHoldRawSec = 0;
+        } else if (canReinforceDoor(this.state).ok) {
+          // ONLY advance circular ring when holding iron_hammer (>= 5 dur) AND iron >= 20 AND not yet reinforced!
+          this.interactHoldSec += dt;
+          if (this.interactHoldSec >= HOLD_REINFORCE_DOOR_SEC) {
+            this.interactHoldTriggered = true;
+            const res = reinforceSafeHouseDoor(this.state);
+            this.flushPendingSounds();
+            if (res.ok) {
+              if (this.isCoopGuest()) {
+                this.coopSession!.sendGuestDoorReinforce();
+              }
+              this.persist();
+              this.syncHud();
+            }
+          }
+        } else {
+          this.interactHoldSec = 0;
+        }
       } else if (this.interactHoldMode === 'sleep' && !this.state.player.isSleeping) {
         this.interactHoldMode = 'none';
         this.interactHoldSec = 0;
+        this.interactHoldRawSec = 0;
         this.interactHoldTriggered = false;
       }
     }
@@ -1299,7 +1341,6 @@ export class DoomsdayApp {
 
     const s = this.state;
     const sh = s.safeHouse;
-    const cfg = getGame2Config();
     const interactLabel = formatKeyCodeLabel(this.settings.keys.interact);
     const nearBed = findNearbyBed(s);
     const nearChest = !s.player.isSleeping && isPlayerNearChest(s);
@@ -1307,15 +1348,16 @@ export class DoomsdayApp {
     const sleeping = s.player.isSleeping;
     const showBed = sleeping || (nearBed !== null && sh.durability > 0);
     const nearDoor = !sleeping && isPlayerNearDoor(s);
-    const showDoorRepair = nearDoor && sh.durability < sh.maxDurability;
-    const showDoorReinforce = nearDoor && !sh.reinforced && sh.durability > 0;
-    const showDoor = showDoorRepair || showDoorReinforce;
+    const holdingHammer = hasActiveHammer(s);
+    const doorNeedsWork = sh.durability < sh.maxDurability || (!sh.reinforced && sh.durability > 0);
+    const showDoor = nearDoor && holdingHammer && doorNeedsWork;
 
     const mainItem = getActiveMainHandItem(s.player);
     const holdingBench = !sleeping && !nearWb && mainItem !== null && getWorkbenchTierForItem(mainItem.itemId) !== null;
 
-    const repairCheck = showDoorRepair ? canRepairDoor(s) : null;
-    const reinforceCheck = showDoorReinforce ? canReinforceDoor(s) : null;
+    const repairOk = showDoor && sh.durability < sh.maxDurability && canRepairDoor(s).ok;
+    const reinforceOk = showDoor && canReinforceDoor(s).ok;
+    const doorActionable = repairOk || reinforceOk;
     const waitingCoop = sleeping && s.player.skipNightConfirmed && s.coopPartySize > 1;
 
     const bedHoldProg =
@@ -1326,6 +1368,11 @@ export class DoomsdayApp {
     const wbHoldProg =
       nearWb && this.interactHoldMode === 'bench' && this.interactHoldTargetId === nearWb.id && !this.interactHoldTriggered
         ? Math.min(1, this.interactHoldSec / HOLD_PICKUP_BENCH_SEC)
+        : 0;
+
+    const doorHoldProg =
+      showDoor && reinforceOk && this.interactHoldMode === 'door' && !this.interactHoldTriggered
+        ? Math.min(1, this.interactHoldSec / HOLD_REINFORCE_DOOR_SEC)
         : 0;
 
     const bedX = nearBed ? nearBed.x : sh.bedX;
@@ -1349,15 +1396,9 @@ export class DoomsdayApp {
       sleeping,
       waitingCoop,
       `${s.coopSkipReadyCount}/${s.coopPartySize}`,
-      showDoorRepair,
-      showDoorReinforce,
-      repairCheck?.ok,
-      repairCheck?.hasHammer,
-      repairCheck?.extraIronCost,
-      reinforceCheck?.ok,
-      reinforceCheck?.hasIronHammer,
-      reinforceCheck?.hasHammerDurability,
-      reinforceCheck?.hasIron,
+      showDoor,
+      doorActionable,
+      reinforceOk,
       interactLabel,
     ].join('|');
 
@@ -1404,65 +1445,17 @@ export class DoomsdayApp {
       }
 
       if (showDoor) {
-        let buttonsHtml = '';
-        if (showDoorRepair && repairCheck) {
-          const extraTxt = repairCheck.extraIronCost > 0 ? ` ${repairCheck.extraIronCost}铁` : '';
-          const doorText = !repairCheck.hasHammer
-            ? `[${interactLabel}] 🔨 需手持锤子`
-            : `[${interactLabel}] 🔨 ${cfg.material.repairDoorWoodCost}木 ${cfg.material.repairDoorStoneCost}石${extraTxt}`;
-          buttonsHtml += `
-            <button id="g2RepairWorldBtn" class="g2-world-btn ${repairCheck.ok ? '' : 'dimmed'}">
-              ${doorText}
-            </button>
-          `;
-        }
-        if (showDoorReinforce && reinforceCheck) {
-          const keyPrefix = showDoorRepair ? '' : `[${interactLabel}] `;
-          const reinforceTxt = !reinforceCheck.hasIronHammer
-            ? `${keyPrefix}🛡️ 加固(需铁锤)`
-            : !reinforceCheck.hasHammerDurability
-            ? `${keyPrefix}🛡️ 铁锤耐久不足(${reinforceCheck.durCost})`
-            : `${keyPrefix}🛡️ 加固大门(${reinforceCheck.ironCost}铁)`;
-          buttonsHtml += `
-            <button id="g2ReinforceWorldBtn" class="g2-world-btn reinforce ${reinforceCheck.ok ? '' : 'dimmed'}">
-              ${reinforceTxt}
-            </button>
-          `;
-        }
-
         html += `
           <div class="g2-world-anchor" id="g2DoorAnchor" style="left:${doorScreenX}px;top:${doorScreenY}px">
-            <div class="g2-door-btn-row">${buttonsHtml}</div>
+            <div class="g2-hold-ring-wrap">
+              ${makeCircularRingSvg(doorHoldProg, true)}
+              <div class="g2-keycap-badge ${doorActionable ? '' : 'dimmed'}"><span>${interactLabel}</span></div>
+            </div>
           </div>
         `;
       }
 
       overlay.innerHTML = html;
-
-      overlay.querySelector('#g2RepairWorldBtn')?.addEventListener('click', (e) => {
-        e.stopPropagation();
-        const prevDur = this.state.safeHouse.durability;
-        const res = repairSafeHouseDoor(this.state);
-        if (res.message) this.showToast(res.message);
-        this.flushPendingSounds();
-        if (res.ok) {
-          if (this.isCoopGuest()) this.coopSession!.sendGuestDoorRepair(this.state.safeHouse.durability - prevDur);
-          this.persist();
-        }
-        this.syncHud();
-      });
-
-      overlay.querySelector('#g2ReinforceWorldBtn')?.addEventListener('click', (e) => {
-        e.stopPropagation();
-        const res = reinforceSafeHouseDoor(this.state);
-        if (res.message) this.showToast(res.message);
-        this.flushPendingSounds();
-        if (res.ok) {
-          if (this.isCoopGuest()) this.coopSession!.sendGuestDoorReinforce();
-          this.persist();
-        }
-        this.syncHud();
-      });
     } else {
       const moveEl = (sel: string, x: number, y: number) => {
         const el = overlay.querySelector<HTMLElement>(sel);
@@ -1486,6 +1479,7 @@ export class DoomsdayApp {
       };
       updateRing('#g2BedAnchor', bedHoldProg);
       updateRing('#g2WbAnchor', wbHoldProg);
+      updateRing('#g2DoorAnchor', doorHoldProg);
     }
   }
 
@@ -1573,7 +1567,10 @@ export class DoomsdayApp {
           : '';
 
         topChips.innerHTML = `
-          <span class="g2-chip ${night ? 'night' : 'day'}">${night ? '🌙' : '☀️'} 第 ${s.day} 天 · ${clk.phase} ${clk.remainingText}</span>
+          <div class="g2-time-stack">
+            <span class="g2-chip ${night ? 'night' : 'day'}">${night ? '🌙' : '☀️'} 第 ${s.day} 天 · ${clk.phase} ${clk.remainingText}</span>
+            <span class="g2-version-tag" id="g2VersionTag">${GAME2_DISPLAY_VERSION}</span>
+          </div>
           ${doorStatusChip}
           <span class="g2-chip">🧟 丧尸 ${s.zombies.length} · 击杀 ${s.kills}</span>
           ${coopChip}
@@ -1791,7 +1788,7 @@ export class DoomsdayApp {
             </div>
             <div class="g2-guide-card">
               <h4>3. 安全屋、加固大门与多人联机（上限 3 人）</h4>
-              <p>使用 <strong>铁锤（扣 5 耐久）+ 20 份铁</strong>可加固安全区大门：<strong>加固后免疫随时间自然掉耐久</strong>（后续破门怪/尸潮仍可造成伤害；加固后的门修复时需额外加 5 份铁）。点击主菜单「<strong>多人联机</strong>」可创建 5 位房间号或直接点击在线房间随时加入，联机安全屋配备 3 张床，丧尸总上限翻倍且优先锁定最近或击伤自己的玩家，房主每 10 分钟及退出时自动保存联机进度。</p>
+              <p>手持<strong>锤子</strong>靠近安全区大门会出现 <strong>${fKey}</strong> 提示：短按 <strong>${fKey}</strong> 修理房门（10木+10石，已加固的门需额外 +5 铁）；手持<strong>铁锤（扣 5 耐久）+ 20 份铁</strong>长按 <strong>${fKey}</strong> 至圆环走满即可<strong>加固大门</strong>（加固后免疫随时间自然掉耐久，后续破门怪/尸潮仍可造成伤害）。点击主菜单「<strong>多人联机</strong>」可创建 5 位房间号或直接点击在线房间随时加入，联机安全屋配备 3 张床，丧尸总上限翻倍且优先锁定最近或击伤自己的玩家，房主每 10 分钟及退出时自动保存联机进度。</p>
             </div>
             <div class="g2-guide-card">
               <h4>4. 基础操作（可在「游戏设置」自定义）</h4>
