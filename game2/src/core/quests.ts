@@ -9,7 +9,7 @@ export interface MainQuestStageDef {
 }
 
 export const MAIN_QUEST_TITLE = '加固大门';
-export const BOIL_WATER_QUEST_TITLE = '获得开水';
+export const BOIL_WATER_QUEST_TITLE = '烧开水';
 
 function hasAnyItem(state: Game2State, ids: ItemId[]): boolean {
   for (const id of ids) {
@@ -126,6 +126,7 @@ function advanceOneQuest(
   state: Game2State,
   quest: MainQuestProgress,
   stages: MainQuestStageDef[],
+  questPrefix: '主线' | '支线',
   questName: string,
   out: QuestAdvanceResult
 ): void {
@@ -133,19 +134,19 @@ function advanceOneQuest(
     const stage = stages[quest.stageIndex];
     if (!stage || !stage.isSatisfied(state)) break;
     out.advanced = true;
-    out.completedStageTitles.push(`${questName}·${stage.title}`);
+    out.completedStageTitles.push(`${questPrefix}「${questName}」·${stage.title}`);
     quest.stageIndex += 1;
     if (quest.stageIndex >= stages.length) {
       quest.stageIndex = stages.length;
       quest.completed = true;
       out.questJustCompleted = true;
-      out.completedQuestNames.push(questName);
+      out.completedQuestNames.push(`${questPrefix}「${questName}」`);
     }
   }
 }
 
 /**
- * Monotonically advances BOTH main quest lines ("加固大门" & "获得开水").
+ * Monotonically advances Main Quest ("加固大门") and Side Quest ("烧开水").
  * Never reverts completed stages even if items are later placed, consumed, broken, or dropped!
  */
 export function evaluateMainQuestProgress(state: Game2State): QuestAdvanceResult {
@@ -159,8 +160,8 @@ export function evaluateMainQuestProgress(state: Game2State): QuestAdvanceResult
     completedQuestNames: [],
   };
 
-  advanceOneQuest(state, state.mainQuest, REINFORCE_GATE_STAGES, MAIN_QUEST_TITLE, out);
-  advanceOneQuest(state, state.boilWaterQuest, BOIL_WATER_STAGES, BOIL_WATER_QUEST_TITLE, out);
+  advanceOneQuest(state, state.mainQuest, REINFORCE_GATE_STAGES, '主线', MAIN_QUEST_TITLE, out);
+  advanceOneQuest(state, state.boilWaterQuest, BOIL_WATER_STAGES, '支线', BOIL_WATER_QUEST_TITLE, out);
 
   return out;
 }

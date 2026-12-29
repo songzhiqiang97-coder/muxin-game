@@ -1749,19 +1749,19 @@ export class DoomsdayApp {
         const step2 = done2 ? `${total2}/${total2}` : `${Math.min(total2, idx2 + 1)}/${total2}`;
 
         const q1Block = done1
-          ? `<div class="g2-quest-subhead done"><span>✅ ${MAIN_QUEST_TITLE}</span><span>${step1}</span></div>
+          ? `<div class="g2-quest-subhead done"><span><em class="g2-qtag main">主线</em> ${MAIN_QUEST_TITLE}</span><span>✅ ${step1}</span></div>
              <div class="g2-quest-hint">安全区大门已钢铁加固</div>
              <div class="g2-quest-dots">${dots1}</div>`
-          : `<div class="g2-quest-subhead"><span>🛡️ ${MAIN_QUEST_TITLE}</span><span>${step1}</span></div>
+          : `<div class="g2-quest-subhead"><span><em class="g2-qtag main">主线</em> ${MAIN_QUEST_TITLE}</span><span>${step1}</span></div>
              <div class="g2-quest-stage">阶段 ${cur1!.stageNumber}：${cur1!.title}</div>
              <div class="g2-quest-hint">提示：${cur1!.hint}</div>
              <div class="g2-quest-dots">${dots1}</div>`;
 
         const q2Block = done2
-          ? `<div class="g2-quest-subhead done"><span>✅ ${BOIL_WATER_QUEST_TITLE}</span><span>${step2}</span></div>
+          ? `<div class="g2-quest-subhead done"><span><em class="g2-qtag side">支线</em> ${BOIL_WATER_QUEST_TITLE}</span><span>✅ ${step2}</span></div>
              <div class="g2-quest-hint">已掌握篝火石锅烧水与烹饪</div>
              <div class="g2-quest-dots dots-3">${dots2}</div>`
-          : `<div class="g2-quest-subhead"><span>🔥 ${BOIL_WATER_QUEST_TITLE}</span><span>${step2}</span></div>
+          : `<div class="g2-quest-subhead side"><span><em class="g2-qtag side">支线</em> ${BOIL_WATER_QUEST_TITLE}</span><span>${step2}</span></div>
              <div class="g2-quest-stage">阶段 ${cur2!.stageNumber}：${cur2!.title}</div>
              <div class="g2-quest-hint">提示：${cur2!.hint}</div>
              <div class="g2-quest-dots dots-3">${dots2}</div>`;
@@ -1771,8 +1771,8 @@ export class DoomsdayApp {
           : `<div class="g2-quest-body">${q1Block}<div class="g2-quest-divider"></div>${q2Block}</div>`;
 
         questBox.innerHTML = `
-          <div class="g2-quest-head" id="g2QuestToggle" title="点击收起或展开主线任务">
-            <span class="g2-quest-title">${allDone ? '✅' : '📜'} 主线任务</span>
+          <div class="g2-quest-head" id="g2QuestToggle" title="点击收起或展开任务列表">
+            <span class="g2-quest-title">${allDone ? '✅' : '📜'} 任务列表</span>
             <span class="g2-quest-step-badge">${(done1 ? 1 : 0) + (done2 ? 1 : 0)}/2 ${this.questCollapsed ? '▸' : '▾'}</span>
           </div>
           ${bodyHtml}
