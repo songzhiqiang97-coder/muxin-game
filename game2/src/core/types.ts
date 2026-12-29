@@ -321,6 +321,7 @@ export interface Game2Config {
     carBreakHits: number;
     carIronYield: number;
     kitchenLootPct: number;
+    livingLootPct: number;
     bedroomGearPct: number;
     bedroomHammerPct: number;
   };

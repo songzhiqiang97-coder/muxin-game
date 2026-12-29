@@ -286,9 +286,12 @@ export function buildVillageHouse(
 /**
  * Daily loot refresh across all multi-room ruined houses:
  * - Clears all uncollected house-spawned items from the previous day!
- * - Kitchen: ~10% chance to spawn 1 food or water item (rice / flour / water_bottle).
- * - Master Bedroom & Secondary Bedrooms: 1% chance Hammer; ~10% chance weapon/equipment
- *   (white_armor, white_knife, wood_axe, wood_pickaxe).
+ * - Each valid room rolls independently at 10% total chance:
+ *   - Kitchen (10%): food or water (`rice`, `flour`, `water_bottle`).
+ *   - Living Room / Second Living (10%): everyday supplies (`rice`, `flour`, `water_bottle`, `wood`, `stone`).
+ *   - Master Bedroom & Secondary Bedrooms (strict 10% total = 1% `wood_hammer` + 9% gear/tools:
+ *     `white_armor`, `white_knife`, `wood_axe`, `wood_pickaxe`, full durability).
+ *   - Bathrooms, Study, Balcony: 0% (no drops for now).
  */
 export function refreshDailyHouseLoot(state: Game2State): number {
   const cfg = getGame2Config();
@@ -296,8 +299,9 @@ export function refreshDailyHouseLoot(state: Game2State): number {
   state.lastHouseLootDay = state.day;
 
   const kitchenPct = Math.max(0, Math.min(100, cfg.material.kitchenLootPct ?? 10));
-  const bedroomGearPct = Math.max(0, Math.min(100, cfg.material.bedroomGearPct ?? 10));
-  const bedroomHammerPct = Math.max(0, Math.min(100, cfg.material.bedroomHammerPct ?? 1));
+  const livingPct = Math.max(0, Math.min(100, cfg.material.livingLootPct ?? 10));
+  const bedroomTotalPct = Math.max(0, Math.min(100, cfg.material.bedroomGearPct ?? 10));
+  const bedroomHammerPct = Math.max(0, Math.min(bedroomTotalPct, cfg.material.bedroomHammerPct ?? 1));
 
   let spawned = 0;
 
@@ -310,15 +314,23 @@ export function refreshDailyHouseLoot(state: Game2State): number {
           const pool: ItemId[] = ['rice', 'flour', 'water_bottle'];
           itemId = pool[Math.floor(Math.random() * pool.length)];
         }
+      } else if (room.kind === 'living') {
+        if (Math.random() * 100 < livingPct) {
+          const pool: ItemId[] = ['rice', 'flour', 'water_bottle', 'wood', 'stone'];
+          itemId = pool[Math.floor(Math.random() * pool.length)];
+        }
       } else if (room.kind === 'master_bedroom' || room.kind === 'bedroom') {
         const roll = Math.random() * 100;
-        if (roll < bedroomHammerPct) {
-          itemId = 'wood_hammer';
-        } else if (roll < bedroomHammerPct + bedroomGearPct) {
-          const gearPool: ItemId[] = ['white_armor', 'white_knife', 'wood_axe', 'wood_pickaxe'];
-          itemId = gearPool[Math.floor(Math.random() * gearPool.length)];
+        if (roll < bedroomTotalPct) {
+          if (roll < bedroomHammerPct) {
+            itemId = 'wood_hammer';
+          } else {
+            const gearPool: ItemId[] = ['white_armor', 'white_knife', 'wood_axe', 'wood_pickaxe'];
+            itemId = gearPool[Math.floor(Math.random() * gearPool.length)];
+          }
         }
       }
+      // public_bathroom, ensuite_bathroom, study, balcony -> no drops!
 
       if (itemId) {
         const pad = 26;
