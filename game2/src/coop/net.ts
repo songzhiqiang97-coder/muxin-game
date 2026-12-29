@@ -1,4 +1,12 @@
-import type { Game2State, GroundDrop, ItemStack, PlacedWorkbench, RemotePlayerState, ZombieEntity } from '../core/types';
+import type {
+  Game2State,
+  GroundDrop,
+  ItemStack,
+  PlacedCampfire,
+  PlacedWorkbench,
+  RemotePlayerState,
+  ZombieEntity,
+} from '../core/types';
 import { MqttWsClient } from './mqttWs';
 
 export const MAX_COOP_PLAYERS = 3;
@@ -175,8 +183,10 @@ export interface CompactWorldTick {
   doorMaxDurability: number;
   doorReinforced: boolean;
   mainQuestStage: number;
+  boilWaterQuestStage: number;
   chest: Array<ItemStack | null>;
   workbenches: PlacedWorkbench[];
+  campfires: PlacedCampfire[];
   zombies: Array<Pick<ZombieEntity, 'id' | 'x' | 'y' | 'facingAngle' | 'walkPhase' | 'hp' | 'maxHp' | 'hitFlashSec' | 'lungeAnimSec' | 'aggroed'>>;
   drops: GroundDrop[];
   obstacleIds: string[];
@@ -207,9 +217,11 @@ export interface Game2CoopHandlers {
   onGuestDropPickup?(dropId: string): void;
   onGuestBenchPlace?(wb: PlacedWorkbench): void;
   onGuestBenchPickup?(benchId: string): void;
+  onGuestCampfirePlace?(cf: PlacedCampfire): void;
+  onGuestCampfireSync?(cf: PlacedCampfire): void;
   onGuestDoorRepair?(delta: number): void;
   onGuestDoorReinforce?(): void;
-  onGuestQuestStage?(stageIndex: number): void;
+  onGuestQuestStage?(reinforceStage: number, boilStage: number): void;
   onGuestChestSync?(chest: Array<ItemStack | null>): void;
   onPeerNotice(msg: string): void;
   onHostClosed(): void;
@@ -378,8 +390,10 @@ export class Game2CoopSession {
       doorMaxDurability: st.safeHouse.maxDurability,
       doorReinforced: st.safeHouse.reinforced,
       mainQuestStage: st.mainQuest?.stageIndex ?? 0,
+      boilWaterQuestStage: st.boilWaterQuest?.stageIndex ?? 0,
       chest: st.safeHouse.chest,
       workbenches: st.workbenches,
+      campfires: st.campfires,
       zombies: st.zombies.map((z) => ({
         id: z.id,
         x: Math.round(z.x),
@@ -424,6 +438,19 @@ export class Game2CoopSession {
     this.sendRoomMsg({ type: 'guest_bench_pickup', senderId: this.localId, benchId });
   }
 
+  public sendGuestCampfirePlace(cf: PlacedCampfire): void {
+    if (this.role !== 'guest') return;
+    this.sendRoomMsg({ type: 'guest_campfire_place', senderId: this.localId, cf });
+  }
+
+  public sendCampfireSync(cf: PlacedCampfire): void {
+    if (this.role === 'guest') {
+      this.sendRoomMsg({ type: 'guest_campfire_sync', senderId: this.localId, cf });
+    } else {
+      this.broadcastWorldTick();
+    }
+  }
+
   public sendGuestDoorRepair(delta: number): void {
     if (this.role !== 'guest') return;
     this.sendRoomMsg({ type: 'guest_door_repair', senderId: this.localId, delta });
@@ -434,9 +461,9 @@ export class Game2CoopSession {
     this.sendRoomMsg({ type: 'guest_door_reinforce', senderId: this.localId });
   }
 
-  public sendGuestQuestStage(stageIndex: number): void {
+  public sendGuestQuestStage(reinforceStage: number, boilStage: number): void {
     if (this.role !== 'guest') return;
-    this.sendRoomMsg({ type: 'guest_quest_stage', senderId: this.localId, stageIndex });
+    this.sendRoomMsg({ type: 'guest_quest_stage', senderId: this.localId, reinforceStage, boilStage });
   }
 
   public sendChestSync(chest: Array<ItemStack | null>): void {
@@ -519,6 +546,14 @@ export class Game2CoopSession {
         this.handlers.onGuestBenchPickup?.(String(msg.benchId ?? ''));
         return;
       }
+      if (msg.type === 'guest_campfire_place' && msg.cf) {
+        this.handlers.onGuestCampfirePlace?.(msg.cf as PlacedCampfire);
+        return;
+      }
+      if (msg.type === 'guest_campfire_sync' && msg.cf) {
+        this.handlers.onGuestCampfireSync?.(msg.cf as PlacedCampfire);
+        return;
+      }
       if (msg.type === 'guest_door_repair') {
         this.handlers.onGuestDoorRepair?.(Number(msg.delta ?? 10));
         return;
@@ -528,7 +563,7 @@ export class Game2CoopSession {
         return;
       }
       if (msg.type === 'guest_quest_stage') {
-        this.handlers.onGuestQuestStage?.(Number(msg.stageIndex ?? 0));
+        this.handlers.onGuestQuestStage?.(Number(msg.reinforceStage ?? 0), Number(msg.boilStage ?? 0));
         return;
       }
       if (msg.type === 'guest_chest_sync' && Array.isArray(msg.chest)) {

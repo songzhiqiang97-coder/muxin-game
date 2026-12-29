@@ -89,6 +89,15 @@ export const CRAFT_RECIPES: CraftRecipeDef[] = [
     perCellCount: 1,
     positions1Based: [1, 2, 3, 4, 5, 6, 8],
   },
+  {
+    id: 'campfire',
+    outputItemId: 'campfire',
+    minBenchTier: 1,
+    gridSize: 3,
+    material: 'wood',
+    perCellCount: 1,
+    positions1Based: [1, 2, 3, 4, 5, 6, 7, 8, 9],
+  },
 
   // Tier 2 Stone Tools (3x3)
   {
@@ -118,6 +127,15 @@ export const CRAFT_RECIPES: CraftRecipeDef[] = [
     material: 'stone',
     perCellCount: 1,
     positions1Based: [1, 2, 3, 4, 5, 6, 8],
+  },
+  {
+    id: 'stone_pot',
+    outputItemId: 'stone_pot',
+    minBenchTier: 2,
+    gridSize: 3,
+    material: 'stone',
+    perCellCount: 1,
+    positions1Based: [1, 3, 4, 6, 7, 8, 9],
   },
 
   // Tier 3 Iron Tools (5x5 — exact user diagrams 图1 / 图2 / 图3)

@@ -1026,6 +1026,101 @@ export function renderGame2Canvas(
     ctx.restore();
   }
 
+  // 4c. Placed Campfires (unpotted stone ring+logs OR potted with stone pot & live flickering flame!)
+  const cfTime = typeof performance !== 'undefined' ? performance.now() * 0.008 : 0;
+  for (const cf of state.campfires ?? []) {
+    if (cf.x < camX - 52 || cf.x > camX + width + 52 || cf.y < camY - 52 || cf.y > camY + height + 52) continue;
+    if (!isEntityVisible(cf.x, cf.y)) continue;
+    const burning = cf.hasPot && cf.burnRemainingSec > 0.05;
+
+    ctx.save();
+    ctx.translate(cf.x, cf.y);
+
+    // Warm radial firelight glow when burning
+    if (burning) {
+      const flick = 0.9 + Math.sin(cfTime * 2.1 + cf.x) * 0.1;
+      const g = ctx.createRadialGradient(0, 0, 4, 0, 0, 56 * flick);
+      g.addColorStop(0, 'rgba(251, 146, 60, 0.44)');
+      g.addColorStop(0.55, 'rgba(234, 88, 12, 0.16)');
+      g.addColorStop(1, 'rgba(234, 88, 12, 0)');
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(0, 0, 56 * flick, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Shadow & stone ring
+    ctx.fillStyle = 'rgba(0,0,0,0.42)';
+    ctx.beginPath();
+    ctx.arc(2, 3, 18, 0, Math.PI * 2);
+    ctx.fill();
+
+    for (let i = 0; i < 8; i++) {
+      const ang = (i * Math.PI) / 4;
+      ctx.fillStyle = i % 2 === 0 ? '#78716c' : '#57534e';
+      ctx.strokeStyle = '#1c1917';
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.arc(Math.cos(ang) * 14, Math.sin(ang) * 14, 4.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+
+    // Crossed wooden logs
+    ctx.strokeStyle = '#7c2d12';
+    ctx.lineWidth = 5;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(-11, -7);
+    ctx.lineTo(11, 7);
+    ctx.moveTo(-11, 7);
+    ctx.lineTo(11, -7);
+    ctx.stroke();
+
+    // Embers / live flames
+    if (burning) {
+      const sway = Math.sin(cfTime * 2.5 + cf.y) * 2.2;
+      ctx.fillStyle = '#f97316';
+      ctx.beginPath();
+      ctx.arc(sway * 0.4, 0, 9.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#fde047';
+      ctx.beginPath();
+      ctx.arc(-sway * 0.3, -1, 5.5, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      ctx.fillStyle = '#292524';
+      ctx.beginPath();
+      ctx.arc(0, 0, 6, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Mounted Stone Pot on top of campfire
+    if (cf.hasPot) {
+      ctx.fillStyle = '#57534e';
+      ctx.strokeStyle = '#1c1917';
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.arc(0, -1, 10.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = burning ? '#38bdf8' : '#334155';
+      ctx.beginPath();
+      ctx.arc(0, -1, 7.2, 0, Math.PI * 2);
+      ctx.fill();
+      if (burning) {
+        const b1 = ((cfTime * 1.4) % 1) * 5;
+        ctx.fillStyle = 'rgba(224, 242, 254, 0.85)';
+        ctx.beginPath();
+        ctx.arc(-2.5, -1 - b1 * 0.3, 1.8, 0, Math.PI * 2);
+        ctx.arc(3, 1 - b1 * 0.2, 1.4, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    ctx.restore();
+  }
+
   // 5. Ground Loot Drops (entire active suite visible when inside; hidden behind roofs/walls otherwise!)
   for (const d of state.drops) {
     if (d.x < camX - 40 || d.x > camX + width + 40 || d.y < camY - 40 || d.y > camY + height + 40) continue;
@@ -1319,13 +1414,22 @@ function drawCircularMinimap(
     ctx.fillRect(cxO - 1.5, cyO - 1.5, 3, 3);
   }
 
-  // Placed Workbenches (gold squares)
+  // Placed Workbenches (gold squares) & Campfires (orange dots)
   ctx.fillStyle = '#facc15';
   for (const wb of state.workbenches) {
     const bx = toMapX(wb.x);
     const by = toMapY(wb.y);
     if (Math.hypot(bx - mx, by - my) > radius) continue;
     ctx.fillRect(bx - 2, by - 2, 4, 4);
+  }
+  ctx.fillStyle = '#fb923c';
+  for (const cf of state.campfires ?? []) {
+    const fx = toMapX(cf.x);
+    const fy = toMapY(cf.y);
+    if (Math.hypot(fx - mx, fy - my) > radius) continue;
+    ctx.beginPath();
+    ctx.arc(fx, fy, 2.6, 0, Math.PI * 2);
+    ctx.fill();
   }
 
   // Safe House (bright green square, or blue-cyan border when reinforced)

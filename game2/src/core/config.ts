@@ -1,7 +1,7 @@
 import type { Game2Config, Game2LiveCheat } from './types';
 
 export const GAME2_CONFIG_VERSION = 1;
-export const GAME2_DISPLAY_VERSION = '末日孤村v1.4';
+export const GAME2_DISPLAY_VERSION = '末日孤村v1.5';
 const TUNER_URL = 'http://127.0.0.1:5176/sync';
 
 export function createDefaultGame2Config(): Game2Config {
@@ -92,6 +92,7 @@ export function createDefaultGame2Config(): Game2Config {
       livingLootPct: 10,
       bedroomGearPct: 10,
       bedroomHammerPct: 1,
+      extraFoodWaterRoomPct: 20,
     },
     food: {
       riceDropPct: 10,

@@ -1,4 +1,8 @@
-import { createInitialMainQuest, evaluateMainQuestProgress } from '../core/quests';
+import {
+  createInitialBoilWaterQuest,
+  createInitialMainQuest,
+  evaluateMainQuestProgress,
+} from '../core/quests';
 import type { Game2State } from '../core/types';
 
 export const AUTO_SAVE_SLOT_COUNT = 2;
@@ -152,6 +156,7 @@ function validateAndSanitizeV6Run(run: Game2State | null | undefined): Game2Stat
   if (!ok) return null;
   if (!Array.isArray(run.pendingSounds)) run.pendingSounds = [];
   if (!Array.isArray(run.workbenches)) run.workbenches = [];
+  if (!Array.isArray(run.campfires)) run.campfires = [];
   if (!Array.isArray(run.remotePlayers)) run.remotePlayers = [];
   if (!Array.isArray(run.safeHouse.beds) || run.safeHouse.beds.length === 0) {
     run.safeHouse.beds = [
@@ -161,8 +166,11 @@ function validateAndSanitizeV6Run(run: Game2State | null | undefined): Game2Stat
   if (typeof run.safeHouse.reinforced !== 'boolean') run.safeHouse.reinforced = false;
   if (!run.mainQuest || typeof run.mainQuest.stageIndex !== 'number') {
     run.mainQuest = createInitialMainQuest();
-    evaluateMainQuestProgress(run);
   }
+  if (!run.boilWaterQuest || typeof run.boilWaterQuest.stageIndex !== 'number') {
+    run.boilWaterQuest = createInitialBoilWaterQuest();
+  }
+  evaluateMainQuestProgress(run);
   if (typeof run.coopSkipReadyCount !== 'number') run.coopSkipReadyCount = 0;
   if (typeof run.growlCooldownSec !== 'number') run.growlCooldownSec = 4;
   if (typeof run.player.skipNightConfirmed !== 'boolean') run.player.skipNightConfirmed = false;

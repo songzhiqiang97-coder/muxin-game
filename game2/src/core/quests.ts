@@ -2,13 +2,14 @@ import { countItemInInventory } from './items';
 import type { Game2State, ItemId, MainQuestProgress } from './types';
 
 export interface MainQuestStageDef {
-  stageNumber: number; // 1..6
+  stageNumber: number;
   title: string;
   hint: string;
   isSatisfied: (state: Game2State) => boolean;
 }
 
 export const MAIN_QUEST_TITLE = '加固大门';
+export const BOIL_WATER_QUEST_TITLE = '获得开水';
 
 function hasAnyItem(state: Game2State, ids: ItemId[]): boolean {
   for (const id of ids) {
@@ -58,6 +59,30 @@ export const REINFORCE_GATE_STAGES: MainQuestStageDef[] = [
   },
 ];
 
+export const BOIL_WATER_STAGES: MainQuestStageDef[] = [
+  {
+    stageNumber: 1,
+    title: '制作篝火',
+    hint: '收集 9 份木材在木质及以上工作台合成篝火',
+    isSatisfied: (s) => hasAnyItem(s, ['campfire']) || (s.campfires?.length ?? 0) > 0,
+  },
+  {
+    stageNumber: 2,
+    title: '制作石锅',
+    hint: '收集 7 份石头在石质及以上工作台摆成 U 型合成石锅',
+    isSatisfied: (s) =>
+      hasAnyItem(s, ['stone_pot']) || (s.campfires?.some((c) => c.hasPot) ?? false),
+  },
+  {
+    stageNumber: 3,
+    title: '烧开水',
+    hint: '将石锅架在篝火上，放入饮用水和木材烧出开水',
+    isSatisfied: (s) =>
+      hasAnyItem(s, ['boiled_water']) ||
+      (s.campfires?.some((c) => c.outputs.some((o) => o?.itemId === 'boiled_water')) ?? false),
+  },
+];
+
 export function createInitialMainQuest(): MainQuestProgress {
   return {
     questId: 'reinforce_gate',
@@ -66,58 +91,105 @@ export function createInitialMainQuest(): MainQuestProgress {
   };
 }
 
+export function createInitialBoilWaterQuest(): MainQuestProgress {
+  return {
+    questId: 'boil_water',
+    stageIndex: 0,
+    completed: false,
+  };
+}
+
+export function getCurrentQuestStage(
+  quest: MainQuestProgress,
+  stages: MainQuestStageDef[]
+): MainQuestStageDef | null {
+  if (quest.completed || quest.stageIndex >= stages.length) return null;
+  return stages[Math.max(0, quest.stageIndex)] ?? null;
+}
+
 export function getCurrentMainQuestStage(quest: MainQuestProgress): MainQuestStageDef | null {
-  if (quest.completed || quest.stageIndex >= REINFORCE_GATE_STAGES.length) return null;
-  return REINFORCE_GATE_STAGES[Math.max(0, quest.stageIndex)] ?? null;
+  return getCurrentQuestStage(quest, REINFORCE_GATE_STAGES);
+}
+
+export function getCurrentBoilWaterStage(quest: MainQuestProgress): MainQuestStageDef | null {
+  return getCurrentQuestStage(quest, BOIL_WATER_STAGES);
 }
 
 export interface QuestAdvanceResult {
   advanced: boolean;
   completedStageTitles: string[];
   questJustCompleted: boolean;
+  completedQuestNames: string[];
+}
+
+function advanceOneQuest(
+  state: Game2State,
+  quest: MainQuestProgress,
+  stages: MainQuestStageDef[],
+  questName: string,
+  out: QuestAdvanceResult
+): void {
+  while (!quest.completed && quest.stageIndex < stages.length) {
+    const stage = stages[quest.stageIndex];
+    if (!stage || !stage.isSatisfied(state)) break;
+    out.advanced = true;
+    out.completedStageTitles.push(`${questName}·${stage.title}`);
+    quest.stageIndex += 1;
+    if (quest.stageIndex >= stages.length) {
+      quest.stageIndex = stages.length;
+      quest.completed = true;
+      out.questJustCompleted = true;
+      out.completedQuestNames.push(questName);
+    }
+  }
 }
 
 /**
- * Monotonically advances the Main Quest ("加固大门") whenever the current stage condition is met.
- * Never reverts completed stages even if items are later placed, consumed, broken, or dropped on death!
+ * Monotonically advances BOTH main quest lines ("加固大门" & "获得开水").
+ * Never reverts completed stages even if items are later placed, consumed, broken, or dropped!
  */
 export function evaluateMainQuestProgress(state: Game2State): QuestAdvanceResult {
-  if (!state.mainQuest) {
-    state.mainQuest = createInitialMainQuest();
-  }
-  const q = state.mainQuest;
-  const completedStageTitles: string[] = [];
-  let questJustCompleted = false;
+  if (!state.mainQuest) state.mainQuest = createInitialMainQuest();
+  if (!state.boilWaterQuest) state.boilWaterQuest = createInitialBoilWaterQuest();
 
-  while (!q.completed && q.stageIndex < REINFORCE_GATE_STAGES.length) {
-    const stage = REINFORCE_GATE_STAGES[q.stageIndex];
-    if (!stage || !stage.isSatisfied(state)) break;
-    completedStageTitles.push(stage.title);
-    q.stageIndex += 1;
-    if (q.stageIndex >= REINFORCE_GATE_STAGES.length) {
-      q.stageIndex = REINFORCE_GATE_STAGES.length;
-      q.completed = true;
-      questJustCompleted = true;
-    }
-  }
-
-  return {
-    advanced: completedStageTitles.length > 0,
-    completedStageTitles,
-    questJustCompleted,
+  const out: QuestAdvanceResult = {
+    advanced: false,
+    completedStageTitles: [],
+    questJustCompleted: false,
+    completedQuestNames: [],
   };
+
+  advanceOneQuest(state, state.mainQuest, REINFORCE_GATE_STAGES, MAIN_QUEST_TITLE, out);
+  advanceOneQuest(state, state.boilWaterQuest, BOIL_WATER_STAGES, BOIL_WATER_QUEST_TITLE, out);
+
+  return out;
 }
 
 /**
  * Monotonically merges shared Co-op quest progress from Host or teammates.
  */
-export function mergeSharedMainQuestStage(state: Game2State, incomingStageIndex: number): boolean {
+export function mergeSharedMainQuestStage(
+  state: Game2State,
+  incomingReinforceStage: number,
+  incomingBoilStage?: number
+): boolean {
   if (!state.mainQuest) state.mainQuest = createInitialMainQuest();
-  const clamped = Math.max(0, Math.min(REINFORCE_GATE_STAGES.length, Math.floor(incomingStageIndex)));
-  if (clamped > state.mainQuest.stageIndex) {
-    state.mainQuest.stageIndex = clamped;
-    state.mainQuest.completed = clamped >= REINFORCE_GATE_STAGES.length;
-    return true;
+  if (!state.boilWaterQuest) state.boilWaterQuest = createInitialBoilWaterQuest();
+
+  let changed = false;
+  const clampedR = Math.max(0, Math.min(REINFORCE_GATE_STAGES.length, Math.floor(incomingReinforceStage)));
+  if (clampedR > state.mainQuest.stageIndex) {
+    state.mainQuest.stageIndex = clampedR;
+    state.mainQuest.completed = clampedR >= REINFORCE_GATE_STAGES.length;
+    changed = true;
   }
-  return false;
+  if (typeof incomingBoilStage === 'number') {
+    const clampedB = Math.max(0, Math.min(BOIL_WATER_STAGES.length, Math.floor(incomingBoilStage)));
+    if (clampedB > state.boilWaterQuest.stageIndex) {
+      state.boilWaterQuest.stageIndex = clampedB;
+      state.boilWaterQuest.completed = clampedB >= BOIL_WATER_STAGES.length;
+      changed = true;
+    }
+  }
+  return changed;
 }
