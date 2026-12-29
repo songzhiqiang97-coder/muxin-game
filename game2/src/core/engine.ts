@@ -631,13 +631,23 @@ export function spawnOneZombieOutsideView(state: Game2State): boolean {
   const worldW = state.mapTilesW * T;
   const worldH = state.mapTilesH * T;
 
+  // Build alive anchor players (Solo: local player; Co-op: local + all alive remote teammates!)
+  const anchors: Array<{ x: number; y: number }> = [];
+  if (state.status === 'playing') anchors.push({ x: state.player.x, y: state.player.y });
+  for (const rp of state.remotePlayers) {
+    if (rp.alive) anchors.push({ x: rp.x, y: rp.y });
+  }
+  if (anchors.length === 0) anchors.push({ x: state.player.x, y: state.player.y });
+
   for (let attempt = 0; attempt < 30; attempt++) {
+    const anchor = anchors[Math.floor(Math.random() * anchors.length)];
     const angle = Math.random() * Math.PI * 2;
     const dist = minDistPx + Math.random() * (maxDistPx - minDistPx);
-    const zx = Math.max(T * 2, Math.min(worldW - T * 2, state.player.x + Math.cos(angle) * dist));
-    const zy = Math.max(T * 2, Math.min(worldH - T * 2, state.player.y + Math.sin(angle) * dist));
+    const zx = Math.max(T * 2, Math.min(worldW - T * 2, anchor.x + Math.cos(angle) * dist));
+    const zy = Math.max(T * 2, Math.min(worldH - T * 2, anchor.y + Math.sin(angle) * dist));
 
-    if (Math.hypot(zx - state.player.x, zy - state.player.y) <= minTiles * T) continue;
+    // Must stay outside minTiles (10 tiles) of EVERY alive player!
+    if (anchors.some((a) => Math.hypot(zx - a.x, zy - a.y) <= minTiles * T)) continue;
     if (pointInSafeHouse(state.safeHouse, zx, zy, -40)) continue;
     if (isBlockedForEntity(state, zx, zy, ZOMBIE_RADIUS, true)) continue;
 
@@ -1964,7 +1974,17 @@ export function stepGame2(
 
     const aggroPx = cfg.zombie.dayAggroTiles * (night ? cfg.zombie.nightAggroMult : 1) * state.tileSize;
     const hearingPx = (cfg.zombie.hearingRadiusTiles ?? 3) * state.tileSize;
+    const despawnDistPx = Math.max(15, cfg.zombie.despawnDistTiles ?? 50) * state.tileSize;
+    const despawnDelaySec = Math.max(0.1, cfg.zombie.despawnDelaySec ?? 1.0);
     const shIntact = state.safeHouse.durability > 0;
+
+    // All alive players (including those inside Safe House) used for the 50-tile despawn check!
+    const alivePlayers: Array<{ x: number; y: number }> = [];
+    if (state.status === 'playing') alivePlayers.push({ x: p.x, y: p.y });
+    for (const rp of state.remotePlayers) {
+      if (rp.alive) alivePlayers.push({ x: rp.x, y: rp.y });
+    }
+    if (alivePlayers.length === 0) alivePlayers.push({ x: p.x, y: p.y });
 
     // Build candidate exposed target list (local player + alive remote teammates outside Safe House)
     const candidates: Array<{ id: string; x: number; y: number; isLocal: boolean }> = [];
@@ -1978,8 +1998,25 @@ export function stepGame2(
     }
 
     let nearestZombieDistPx = Infinity;
+    let astarBudget = 8; // Cap A* recomputations per frame so 100-200 zombies stay silky smooth!
+    const despawnIds = new Set<string>();
 
     for (const z of state.zombies) {
+      // 50-tile 1-second despawn: only despawn when > 50 tiles away from ALL alive players for >= 1s!
+      let minPlayerDist = Infinity;
+      for (const ap of alivePlayers) {
+        const dp = Math.hypot(ap.x - z.x, ap.y - z.y);
+        if (dp < minPlayerDist) minPlayerDist = dp;
+      }
+      if (minPlayerDist > despawnDistPx) {
+        z.despawnAccumSec = (z.despawnAccumSec ?? 0) + dt;
+        if (z.despawnAccumSec >= despawnDelaySec) {
+          despawnIds.add(z.id);
+          continue;
+        }
+      } else {
+        z.despawnAccumSec = 0;
+      }
       if (z.hitFlashSec > 0) z.hitFlashSec = Math.max(0, z.hitFlashSec - dt);
       if (z.attackCooldownSec > 0) z.attackCooldownSec = Math.max(0, z.attackCooldownSec - dt);
       if (z.lungeAnimSec > 0) z.lungeAnimSec = Math.max(0, z.lungeAnimSec - dt);
@@ -2039,8 +2076,9 @@ export function stepGame2(
         let moveTargetY = target.y;
 
         if (!directClear) {
-          // Use A* pathfinding to navigate around boulders, trees, cars, AND through house doorways!
-          if (!z.path || z.path.length === 0 || (z.repathCooldownSec ?? 0) <= 0) {
+          // Use A* pathfinding (with per-frame budget) to navigate around boulders, trees, cars, AND through house doorways!
+          if ((!z.path || z.path.length === 0 || (z.repathCooldownSec ?? 0) <= 0) && astarBudget > 0) {
+            astarBudget--;
             z.path = findZombiePath(state, z.x, z.y, target.x, target.y);
             z.repathCooldownSec = 0.45 + Math.random() * 0.15;
           }
@@ -2076,8 +2114,13 @@ export function stepGame2(
           z.y = m.y;
           z.walkPhase += dt * (z.agility * 1.25);
 
-          // If wedged against a corner, force an immediate A* repath!
-          if (Math.hypot(z.x - prevX, z.y - prevY) < speedPx * dt * 0.25 && (z.repathCooldownSec ?? 0) <= 0.2) {
+          // If wedged against a corner, force an immediate A* repath (within frame budget)!
+          if (
+            Math.hypot(z.x - prevX, z.y - prevY) < speedPx * dt * 0.25 &&
+            (z.repathCooldownSec ?? 0) <= 0.2 &&
+            astarBudget > 0
+          ) {
+            astarBudget--;
             z.path = findZombiePath(state, z.x, z.y, target.x, target.y);
             z.repathCooldownSec = 0.35;
           }
@@ -2117,6 +2160,10 @@ export function stepGame2(
         z.y = m.y;
         z.walkPhase += dt * 2.8;
       }
+    }
+
+    if (despawnIds.size > 0) {
+      state.zombies = state.zombies.filter((z) => !despawnIds.has(z.id));
     }
 
     state.growlCooldownSec = Math.max(0, state.growlCooldownSec - dt);
