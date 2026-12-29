@@ -175,6 +175,7 @@ export interface ZombieEntity {
   threatTimerSec?: number;
   path?: Array<{ x: number; y: number }>;
   repathCooldownSec?: number;
+  despawnAccumSec?: number;
 }
 
 export interface GroundDrop {
@@ -275,6 +276,8 @@ export interface Game2Config {
     daySpawnIntervalSec: number;
     nightSpawnRateMult: number;
     maxAlive: number;
+    despawnDistTiles: number;
+    despawnDelaySec: number;
     dayDurationSec: number;
     nightDurationSec: number;
     timeScale: number;

@@ -46,7 +46,9 @@ namespace Game2Tuner
         public double nightAggroMult = 2;
         public double daySpawnIntervalSec = 3.75;
         public double nightSpawnRateMult = 2;
-        public int maxAlive = 36;
+        public int maxAlive = 100;
+        public double despawnDistTiles = 50;
+        public double despawnDelaySec = 1.0;
         public double dayDurationSec = 600;
         public double nightDurationSec = 600;
         public double timeScale = 1.0;
@@ -279,7 +281,9 @@ namespace Game2Tuner
                 Tuple.Create("z.nightAggroMult", "夜晚索敌倍率", 1m, 5m, 0.5m, 1),
                 Tuple.Create("z.daySpawnIntervalSec", "白天刷新间隔(秒)", 0.5m, 120m, 0.25m, 2),
                 Tuple.Create("z.nightSpawnRateMult", "夜晚刷新频率倍率", 1m, 10m, 0.5m, 1),
-                Tuple.Create("z.maxAlive", "场上最大丧尸数", 1m, 200m, 2m, 0),
+                Tuple.Create("z.maxAlive", "单人最大丧尸数(联机2倍)", 1m, 500m, 10m, 0),
+                Tuple.Create("z.despawnDistTiles", "远离玩家消失距离(格)", 15m, 120m, 5m, 0),
+                Tuple.Create("z.despawnDelaySec", "超距自动消失延迟(秒)", 0.1m, 30m, 0.5m, 1),
                 Tuple.Create("z.dayDurationSec", "白天时长(秒,默认600)", 10m, 3600m, 30m, 0),
                 Tuple.Create("z.nightDurationSec", "夜晚时长(秒,默认600)", 10m, 3600m, 30m, 0),
                 Tuple.Create("z.timeScale", "时间流速倍率(调试用)", 0.1m, 60m, 0.5m, 1),
@@ -510,6 +514,8 @@ namespace Game2Tuner
             SetVal("z.daySpawnIntervalSec", _cfg.zombie.daySpawnIntervalSec);
             SetVal("z.nightSpawnRateMult", _cfg.zombie.nightSpawnRateMult);
             SetVal("z.maxAlive", _cfg.zombie.maxAlive);
+            SetVal("z.despawnDistTiles", _cfg.zombie.despawnDistTiles);
+            SetVal("z.despawnDelaySec", _cfg.zombie.despawnDelaySec);
             SetVal("z.dayDurationSec", _cfg.zombie.dayDurationSec);
             SetVal("z.nightDurationSec", _cfg.zombie.nightDurationSec);
             SetVal("z.timeScale", _cfg.zombie.timeScale);
@@ -623,6 +629,8 @@ namespace Game2Tuner
             _cfg.zombie.daySpawnIntervalSec = GetVal("z.daySpawnIntervalSec");
             _cfg.zombie.nightSpawnRateMult = GetVal("z.nightSpawnRateMult");
             _cfg.zombie.maxAlive = (int)GetVal("z.maxAlive");
+            _cfg.zombie.despawnDistTiles = GetVal("z.despawnDistTiles");
+            _cfg.zombie.despawnDelaySec = GetVal("z.despawnDelaySec");
             _cfg.zombie.dayDurationSec = GetVal("z.dayDurationSec");
             _cfg.zombie.nightDurationSec = GetVal("z.nightDurationSec");
             _cfg.zombie.timeScale = GetVal("z.timeScale");
