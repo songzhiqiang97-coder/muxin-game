@@ -2069,12 +2069,12 @@ export function syncMainQuestState(state: Game2State): boolean {
   if (!res.advanced) return false;
   if (res.questJustCompleted && res.completedQuestNames.length > 0) {
     const names = res.completedQuestNames.join(' / ');
-    addWorldFloat(state, state.player.x, state.player.y - 48, `🎉 主线完成：${names}！`, '#4ade80');
-    addSurvivalLog(state, `🎉 主线任务「${names}」已全部完成！`, 'system');
+    addWorldFloat(state, state.player.x, state.player.y - 48, `🎉 任务完成：${names}！`, '#4ade80');
+    addSurvivalLog(state, `🎉 任务完成：${names}！`, 'system');
   } else {
     const lastTitle = res.completedStageTitles[res.completedStageTitles.length - 1];
     addWorldFloat(state, state.player.x, state.player.y - 48, `📜 完成：${lastTitle}`, '#fde047');
-    addSurvivalLog(state, `📜 主线推进：${res.completedStageTitles.join(' → ')}`, 'system');
+    addSurvivalLog(state, `📜 任务推进：${res.completedStageTitles.join(' → ')}`, 'system');
   }
   return true;
 }
