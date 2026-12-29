@@ -1,4 +1,4 @@
-import type { ItemId, PlayerEntity, ZombieEntity } from '../core/types';
+import type { ItemId, PlayerEntity, RemotePlayerState, ZombieEntity } from '../core/types';
 import { getActiveMainHandItem } from '../core/items';
 
 /**
@@ -49,6 +49,13 @@ export const ITEM_SVG: Record<ItemId, string> = {
     <path d="M13 18 L19 33 M24 20 L27 11" stroke="#44403c" stroke-width="1.3"/>
   </svg>`,
 
+  iron: `<svg viewBox="0 0 40 40" xmlns="http://www.w3.org/2000/svg">
+    <polygon points="6,24 14,13 33,13 35,23 26,31 8,31" fill="#94a3b8" stroke="#1e293b" stroke-width="2" stroke-linejoin="round"/>
+    <polygon points="14,13 33,13 26,21 9,21" fill="#e2e8f0"/>
+    <polygon points="26,21 33,13 35,23 26,31" fill="#64748b"/>
+    <path d="M14 17 H25" stroke="#ffffff" stroke-width="1.6" stroke-linecap="round"/>
+  </svg>`,
+
   bandage: `<svg viewBox="0 0 40 40" xmlns="http://www.w3.org/2000/svg">
     <rect x="7" y="12" width="26" height="16" rx="5" fill="#f8fafc" stroke="#94a3b8" stroke-width="2"/>
     <rect x="13" y="12" width="14" height="16" fill="#e2e8f0"/>
@@ -82,8 +89,7 @@ export const ITEM_SVG: Record<ItemId, string> = {
   wood_axe: `<svg viewBox="0 0 40 40" xmlns="http://www.w3.org/2000/svg">
     <g transform="rotate(-38 20 20)">
       <rect x="17.5" y="7" width="5" height="29" rx="2" fill="#92400e" stroke="#451a03" stroke-width="1.6"/>
-      <path d="M17 9 H29 Q33 14 29 21 H20 L17 17 Z" fill="#cbd5e1" stroke="#475569" stroke-width="1.8" stroke-linejoin="round"/>
-      <path d="M28 10.5 Q31 14.5 28 19.5" fill="none" stroke="#ffffff" stroke-width="1.5"/>
+      <path d="M17 9 H29 Q33 14 29 21 H20 L17 17 Z" fill="#d6a77a" stroke="#5c2d16" stroke-width="1.8" stroke-linejoin="round"/>
       <rect x="16.5" y="10" width="6.5" height="7" rx="1.2" fill="#78350f" stroke="#451a03" stroke-width="1.2"/>
     </g>
   </svg>`,
@@ -96,13 +102,81 @@ export const ITEM_SVG: Record<ItemId, string> = {
     </g>
   </svg>`,
 
-  hammer: `<svg viewBox="0 0 40 40" xmlns="http://www.w3.org/2000/svg">
+  wood_hammer: `<svg viewBox="0 0 40 40" xmlns="http://www.w3.org/2000/svg">
     <g transform="rotate(-38 20 20)">
       <rect x="17.5" y="11" width="5" height="25" rx="2" fill="#854d27" stroke="#451a03" stroke-width="1.6"/>
-      <rect x="10" y="6" width="20" height="9" rx="2.2" fill="#94a3b8" stroke="#334155" stroke-width="1.8"/>
-      <rect x="11" y="7" width="18" height="3" rx="1" fill="#e2e8f0" opacity="0.7"/>
-      <rect x="17" y="14.5" width="6" height="3" fill="#475569"/>
+      <rect x="10" y="6" width="20" height="9" rx="2.2" fill="#b47b4e" stroke="#5c2d16" stroke-width="1.8"/>
+      <rect x="11" y="7" width="18" height="3" rx="1" fill="#e6be94" opacity="0.65"/>
     </g>
+  </svg>`,
+
+  stone_axe: `<svg viewBox="0 0 40 40" xmlns="http://www.w3.org/2000/svg">
+    <g transform="rotate(-38 20 20)">
+      <rect x="17.5" y="7" width="5" height="29" rx="2" fill="#78350f" stroke="#292524" stroke-width="1.6"/>
+      <path d="M17 8 H30 Q34 14 30 22 H20 L17 17 Z" fill="#a8a29e" stroke="#292524" stroke-width="1.8" stroke-linejoin="round"/>
+      <path d="M28 10 Q31 14.5 28 20" fill="none" stroke="#e7e5e4" stroke-width="1.4"/>
+      <rect x="16.5" y="10" width="6.5" height="7" rx="1.2" fill="#57534e" stroke="#292524" stroke-width="1.2"/>
+    </g>
+  </svg>`,
+
+  stone_pickaxe: `<svg viewBox="0 0 40 40" xmlns="http://www.w3.org/2000/svg">
+    <g transform="rotate(-38 20 20)">
+      <rect x="17.8" y="9" width="4.4" height="27" rx="2" fill="#78350f" stroke="#292524" stroke-width="1.6"/>
+      <path d="M5.5 15.5 Q13 7 20 8 Q27 7 34.5 15.5 L31 18.5 Q25 12.5 20 13 Q15 12.5 9 18.5 Z" fill="#a8a29e" stroke="#292524" stroke-width="1.8" stroke-linejoin="round"/>
+      <rect x="16.8" y="8" width="6.4" height="5.5" rx="1.2" fill="#57534e" stroke="#292524" stroke-width="1.2"/>
+    </g>
+  </svg>`,
+
+  stone_hammer: `<svg viewBox="0 0 40 40" xmlns="http://www.w3.org/2000/svg">
+    <g transform="rotate(-38 20 20)">
+      <rect x="17.5" y="11" width="5" height="25" rx="2" fill="#78350f" stroke="#292524" stroke-width="1.6"/>
+      <rect x="9.5" y="5.5" width="21" height="10" rx="2.2" fill="#a8a29e" stroke="#292524" stroke-width="1.8"/>
+      <rect x="11" y="6.5" width="18" height="3" rx="1" fill="#e7e5e4" opacity="0.65"/>
+    </g>
+  </svg>`,
+
+  iron_axe: `<svg viewBox="0 0 40 40" xmlns="http://www.w3.org/2000/svg">
+    <g transform="rotate(-38 20 20)">
+      <rect x="17.5" y="6" width="5" height="30" rx="2" fill="#475569" stroke="#0f172a" stroke-width="1.6"/>
+      <path d="M16 8 H31 Q35 14 31 23 H19 L16 17 Z" fill="#cbd5e1" stroke="#1e293b" stroke-width="1.8" stroke-linejoin="round"/>
+      <path d="M29 9.5 Q32.5 14.5 29 21.5" fill="none" stroke="#ffffff" stroke-width="1.8"/>
+      <rect x="16.2" y="10" width="7" height="7" rx="1.2" fill="#38bdf8" stroke="#0f172a" stroke-width="1.2"/>
+    </g>
+  </svg>`,
+
+  iron_pickaxe: `<svg viewBox="0 0 40 40" xmlns="http://www.w3.org/2000/svg">
+    <g transform="rotate(-38 20 20)">
+      <rect x="17.8" y="8" width="4.4" height="28" rx="2" fill="#475569" stroke="#0f172a" stroke-width="1.6"/>
+      <path d="M5 16 Q13 6 20 7.5 Q27 6 35 16 L31.5 19 Q25 12 20 12.8 Q15 12 8.5 19 Z" fill="#e2e8f0" stroke="#1e293b" stroke-width="1.8" stroke-linejoin="round"/>
+      <rect x="16.5" y="7.5" width="7" height="5.5" rx="1.2" fill="#38bdf8" stroke="#0f172a" stroke-width="1.2"/>
+    </g>
+  </svg>`,
+
+  iron_hammer: `<svg viewBox="0 0 40 40" xmlns="http://www.w3.org/2000/svg">
+    <g transform="rotate(-38 20 20)">
+      <rect x="17.5" y="11" width="5" height="25" rx="2" fill="#475569" stroke="#0f172a" stroke-width="1.6"/>
+      <rect x="8.5" y="5" width="23" height="10.5" rx="2.2" fill="#cbd5e1" stroke="#1e293b" stroke-width="1.8"/>
+      <rect x="10" y="6.2" width="20" height="3.2" rx="1" fill="#ffffff" opacity="0.8"/>
+      <rect x="16.5" y="14.5" width="7" height="3" fill="#38bdf8"/>
+    </g>
+  </svg>`,
+
+  wood_bench: `<svg viewBox="0 0 40 40" xmlns="http://www.w3.org/2000/svg">
+    <rect x="5" y="7" width="30" height="26" rx="3" fill="#854d27" stroke="#3b1d0b" stroke-width="2"/>
+    <path d="M15 7 V33 M25 7 V33 M5 16 H35 M5 24 H35" stroke="#5c2d16" stroke-width="1.4"/>
+    <rect x="9" y="10" width="22" height="5" rx="1" fill="#b47b4e" opacity="0.65"/>
+  </svg>`,
+
+  stone_bench: `<svg viewBox="0 0 40 40" xmlns="http://www.w3.org/2000/svg">
+    <rect x="5" y="7" width="30" height="26" rx="3" fill="#78716c" stroke="#292524" stroke-width="2"/>
+    <path d="M15 7 V33 M25 7 V33 M5 16 H35 M5 24 H35" stroke="#44403c" stroke-width="1.4"/>
+    <rect x="9" y="10" width="22" height="5" rx="1" fill="#a8a29e" opacity="0.7"/>
+  </svg>`,
+
+  iron_bench: `<svg viewBox="0 0 40 40" xmlns="http://www.w3.org/2000/svg">
+    <rect x="5" y="7" width="30" height="26" rx="3" fill="#64748b" stroke="#0f172a" stroke-width="2"/>
+    <path d="M11 7 V33 M17 7 V33 M23 7 V33 M29 7 V33 M5 13 H35 M5 19 H35 M5 25 H35" stroke="#334155" stroke-width="1"/>
+    <rect x="8" y="9" width="24" height="4" rx="1" fill="#38bdf8" opacity="0.65"/>
   </svg>`,
 };
 
@@ -404,12 +478,12 @@ export function drawPlayerModel(ctx: CanvasRenderingContext2D, p: PlayerEntity):
     ctx.strokeStyle = '#64748b';
     ctx.lineWidth = 0.9;
     ctx.stroke();
-  } else if (heldTool === 'wood_axe') {
-    // Wood axe handle + curved axe blade
+  } else if (heldTool === 'wood_axe' || heldTool === 'stone_axe' || heldTool === 'iron_axe') {
+    const headCol = heldTool === 'iron_axe' ? '#e2e8f0' : heldTool === 'stone_axe' ? '#a8a29e' : '#d6a77a';
     ctx.fillStyle = '#92400e';
     ctx.fillRect(8, -1.6, 17, 3.2);
-    ctx.fillStyle = '#cbd5e1';
-    ctx.strokeStyle = '#475569';
+    ctx.fillStyle = headCol;
+    ctx.strokeStyle = '#334155';
     ctx.lineWidth = 1;
     ctx.beginPath();
     ctx.moveTo(18, -1.6);
@@ -419,12 +493,12 @@ export function drawPlayerModel(ctx: CanvasRenderingContext2D, p: PlayerEntity):
     ctx.closePath();
     ctx.fill();
     ctx.stroke();
-  } else if (heldTool === 'wood_pickaxe') {
-    // Wood pickaxe handle + curved double-ended pick head
+  } else if (heldTool === 'wood_pickaxe' || heldTool === 'stone_pickaxe' || heldTool === 'iron_pickaxe') {
+    const headCol = heldTool === 'iron_pickaxe' ? '#e2e8f0' : heldTool === 'stone_pickaxe' ? '#a8a29e' : '#d6a77a';
     ctx.fillStyle = '#92400e';
     ctx.fillRect(8, -1.5, 16, 3);
-    ctx.fillStyle = '#d6a77a';
-    ctx.strokeStyle = '#5c2d16';
+    ctx.fillStyle = headCol;
+    ctx.strokeStyle = '#334155';
     ctx.lineWidth = 1.1;
     ctx.beginPath();
     ctx.moveTo(21, -8.5);
@@ -434,11 +508,11 @@ export function drawPlayerModel(ctx: CanvasRenderingContext2D, p: PlayerEntity):
     ctx.closePath();
     ctx.fill();
     ctx.stroke();
-  } else if (heldTool === 'hammer') {
-    // Repair hammer handle + heavy iron head
+  } else if (heldTool === 'wood_hammer' || heldTool === 'stone_hammer' || heldTool === 'iron_hammer') {
+    const headCol = heldTool === 'iron_hammer' ? '#e2e8f0' : heldTool === 'stone_hammer' ? '#a8a29e' : '#b47b4e';
     ctx.fillStyle = '#854d27';
     ctx.fillRect(8, -1.6, 15, 3.2);
-    ctx.fillStyle = '#94a3b8';
+    ctx.fillStyle = headCol;
     ctx.strokeStyle = '#334155';
     ctx.lineWidth = 1.1;
     ctx.beginPath();
@@ -617,6 +691,57 @@ export function drawZombieModel(ctx: CanvasRenderingContext2D, z: ZombieEntity):
   ctx.fillRect(-16, -25, 32, 5);
   ctx.fillStyle = '#ef4444';
   ctx.fillRect(-15, -24, 30 * hpPct, 3);
+
+  ctx.restore();
+}
+
+/** Draws a remote multiplayer teammate using the realistic survivor sprite + nickname & HP bar! */
+export function drawRemotePlayerModel(ctx: CanvasRenderingContext2D, rp: RemotePlayerState): void {
+  if (!rp.alive) return;
+  const realPlayer = getRealisticAsset('player');
+  const realWalk = getRealisticAsset('playerWalk');
+
+  ctx.save();
+  ctx.translate(rp.x, rp.y);
+
+  // Subtle green teammate ring
+  ctx.strokeStyle = '#4ade80';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.ellipse(0, 10, 17, 7, 0, 0, Math.PI * 2);
+  ctx.stroke();
+
+  if (realPlayer) {
+    const facingLeft = Math.cos(rp.facingAngle) < 0;
+    const useWalk = rp.isMoving && realWalk && Math.sin(rp.walkPhase) > 0;
+    const img = useWalk && realWalk ? realWalk : realPlayer;
+    const bob = rp.isMoving ? Math.abs(Math.sin(rp.walkPhase * 2)) * 3.8 : 0;
+    ctx.save();
+    ctx.scale(facingLeft ? -1 : 1, 1);
+    const h = 60;
+    const w = h * (img.naturalWidth / img.naturalHeight);
+    ctx.drawImage(img, -w / 2, -h + 14 - bob, w, h);
+    ctx.restore();
+  } else {
+    ctx.fillStyle = '#38bdf8';
+    ctx.beginPath();
+    ctx.arc(0, 0, 12, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Nickname & HP bar above teammate
+  const hpPct = Math.max(0, Math.min(1, rp.hp / Math.max(1, rp.maxHp)));
+  ctx.fillStyle = 'rgba(0,0,0,0.78)';
+  ctx.fillRect(-18, -56, 36, 4.5);
+  ctx.fillStyle = '#4ade80';
+  ctx.fillRect(-18, -56, 36 * hpPct, 4.5);
+  ctx.font = 'bold 11px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#000';
+  ctx.fillText(rp.name, 1, -61);
+  ctx.fillStyle = '#bbf7d0';
+  ctx.fillText(rp.name, 0, -62);
+  ctx.textAlign = 'left';
 
   ctx.restore();
 }

@@ -313,7 +313,7 @@ export function refreshDailyHouseLoot(state: Game2State): number {
       } else if (room.kind === 'master_bedroom' || room.kind === 'bedroom') {
         const roll = Math.random() * 100;
         if (roll < bedroomHammerPct) {
-          itemId = 'hammer';
+          itemId = 'wood_hammer';
         } else if (roll < bedroomHammerPct + bedroomGearPct) {
           const gearPool: ItemId[] = ['white_armor', 'white_knife', 'wood_axe', 'wood_pickaxe'];
           itemId = gearPool[Math.floor(Math.random() * gearPool.length)];

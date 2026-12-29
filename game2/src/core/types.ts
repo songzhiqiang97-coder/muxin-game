@@ -2,7 +2,7 @@ import type { SoundEvent } from '../audio/soundEngine';
 
 export type GearRarity = 'white' | 'green' | 'blue' | 'purple' | 'yellow';
 
-export type ItemCategory = 'food' | 'water' | 'medicine' | 'material' | 'armor' | 'weapon';
+export type ItemCategory = 'food' | 'water' | 'medicine' | 'material' | 'armor' | 'weapon' | 'bench';
 
 export type ItemId =
   | 'rice'
@@ -10,13 +10,61 @@ export type ItemId =
   | 'water_bottle'
   | 'wood'
   | 'stone'
+  | 'iron'
   | 'bandage'
   | 'antidote'
   | 'white_armor'
   | 'white_knife'
   | 'wood_axe'
   | 'wood_pickaxe'
-  | 'hammer';
+  | 'wood_hammer'
+  | 'stone_axe'
+  | 'stone_pickaxe'
+  | 'stone_hammer'
+  | 'iron_axe'
+  | 'iron_pickaxe'
+  | 'iron_hammer'
+  | 'wood_bench'
+  | 'stone_bench'
+  | 'iron_bench';
+
+export type WorkbenchTier = 1 | 2 | 3;
+
+export interface PlacedWorkbench {
+  id: string;
+  tier: WorkbenchTier;
+  itemId: 'wood_bench' | 'stone_bench' | 'iron_bench';
+  x: number;
+  y: number;
+}
+
+export interface SafeHouseBed {
+  id: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export interface RemotePlayerState {
+  id: string;
+  name: string;
+  x: number;
+  y: number;
+  facingAngle: number;
+  walkPhase: number;
+  isMoving: boolean;
+  hp: number;
+  maxHp: number;
+  isSleeping: boolean;
+  skipNightConfirmed: boolean;
+  inSafeZone: boolean;
+  alive: boolean;
+  hasArmor: boolean;
+  heldItemId: ItemId | null;
+  slashAnimSec: number;
+  slashAngle: number;
+}
 
 export type RoomKind =
   | 'living'
@@ -123,6 +171,10 @@ export interface ZombieEntity {
   wanderTimerSec: number;
   knockVx: number;
   knockVy: number;
+  threatTargetId?: string | null;
+  threatTimerSec?: number;
+  path?: Array<{ x: number; y: number }>;
+  repathCooldownSec?: number;
 }
 
 export interface GroundDrop {
@@ -136,7 +188,7 @@ export interface GroundDrop {
 
 export interface WorldObstacle {
   id: string;
-  kind: 'wall' | 'hut' | 'tree' | 'rock' | 'fence';
+  kind: 'wall' | 'hut' | 'tree' | 'rock' | 'fence' | 'car';
   x: number;
   y: number;
   w: number;
@@ -150,10 +202,11 @@ export interface SafeHouseState {
   y: number;
   w: number;
   h: number;
-  bedX: number; // world center of bed
+  bedX: number; // primary bed world center
   bedY: number;
   bedW: number;
   bedH: number;
+  beds: SafeHouseBed[]; // 1 bed in solo, 3 beds in multiplayer!
   chestX: number; // world center of 10x5 storage chest
   chestY: number;
   chestW: number;
@@ -165,6 +218,7 @@ export interface SafeHouseState {
   durability: number;
   maxDurability: number;
   drainAccumSec: number;
+  reinforced: boolean;
 }
 
 export interface FloatingText {
@@ -215,6 +269,7 @@ export interface Game2Config {
     attackIntervalSec: number;
     viewRadiusTiles: number;
     spawnMinDistTiles: number;
+    hearingRadiusTiles: number;
     dayAggroTiles: number;
     nightAggroMult: number;
     daySpawnIntervalSec: number;
@@ -244,6 +299,7 @@ export interface Game2Config {
     hammerAtk: number;
     hammerMaxDurability: number;
     hammerRepairDurCost: number;
+    ironHammerReinforceDurCost: number;
     dropChancePct: number;
     dropMinDurPct: number;
     dropMaxDurPct: number;
@@ -252,13 +308,18 @@ export interface Game2Config {
   material: {
     woodDropPct: number;
     stoneDropPct: number;
+    ironDropPct: number;
     maxStack: number;
     repairDoorWoodCost: number;
     repairDoorStoneCost: number;
+    reinforceDoorIronCost: number;
+    reinforcedRepairExtraIronCost: number;
     treeChopHits: number;
     treeWoodYield: number;
     rockMineHits: number;
     rockStoneYield: number;
+    carBreakHits: number;
+    carIronYield: number;
     kitchenLootPct: number;
     bedroomGearPct: number;
     bedroomHammerPct: number;
@@ -312,12 +373,14 @@ export interface Game2State {
   day: number;
   timeInCycleSec: number;
   totalElapsedSec: number;
-  status: 'playing' | 'dead';
+  status: 'playing' | 'dead' | 'gameover';
   deathReason: string;
   kills: number;
   player: PlayerEntity;
   safeHouse: SafeHouseState;
   houses: VillageHouse[];
+  workbenches: PlacedWorkbench[];
+  remotePlayers: RemotePlayerState[];
   lastHouseLootDay: number;
   obstacles: WorldObstacle[];
   zombies: ZombieEntity[];
