@@ -99,6 +99,7 @@ namespace Game2Tuner
         public int carBreakHits = 8;
         public int carIronYield = 3;
         public double kitchenLootPct = 10;
+        public double livingLootPct = 10;
         public double bedroomGearPct = 10;
         public double bedroomHammerPct = 1;
     }
@@ -331,8 +332,9 @@ namespace Game2Tuner
                 Tuple.Create("m.carBreakHits", "拆毁废车所需锤击次数", 1m, 40m, 1m, 0),
                 Tuple.Create("m.carIronYield", "每辆废车掉落铁材数", 1m, 50m, 1m, 0),
                 Tuple.Create("m.kitchenLootPct", "民房厨房每日刷新(%)", 0m, 100m, 1m, 1),
-                Tuple.Create("m.bedroomGearPct", "民房卧室装备/工具(%)", 0m, 100m, 1m, 1),
-                Tuple.Create("m.bedroomHammerPct", "民房卧室锤子刷新(%)", 0m, 100m, 0.5m, 1),
+                Tuple.Create("m.livingLootPct", "民房客厅每日刷新(%)", 0m, 100m, 1m, 1),
+                Tuple.Create("m.bedroomGearPct", "民房卧室总刷新(%含木锤)", 0m, 100m, 1m, 1),
+                Tuple.Create("m.bedroomHammerPct", "民房卧室木锤刷新(%)", 0m, 100m, 0.5m, 1),
             }));
 
             tabs.TabPages.Add(MakeGridTab("6. 食物", new[]
@@ -551,6 +553,7 @@ namespace Game2Tuner
             SetVal("m.carBreakHits", _cfg.material.carBreakHits);
             SetVal("m.carIronYield", _cfg.material.carIronYield);
             SetVal("m.kitchenLootPct", _cfg.material.kitchenLootPct);
+            SetVal("m.livingLootPct", _cfg.material.livingLootPct);
             SetVal("m.bedroomGearPct", _cfg.material.bedroomGearPct);
             SetVal("m.bedroomHammerPct", _cfg.material.bedroomHammerPct);
 
@@ -663,6 +666,7 @@ namespace Game2Tuner
             _cfg.material.carBreakHits = (int)GetVal("m.carBreakHits");
             _cfg.material.carIronYield = (int)GetVal("m.carIronYield");
             _cfg.material.kitchenLootPct = GetVal("m.kitchenLootPct");
+            _cfg.material.livingLootPct = GetVal("m.livingLootPct");
             _cfg.material.bedroomGearPct = GetVal("m.bedroomGearPct");
             _cfg.material.bedroomHammerPct = GetVal("m.bedroomHammerPct");
 
