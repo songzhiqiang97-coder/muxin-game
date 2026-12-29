@@ -174,6 +174,7 @@ export interface CompactWorldTick {
   doorDurability: number;
   doorMaxDurability: number;
   doorReinforced: boolean;
+  mainQuestStage: number;
   chest: Array<ItemStack | null>;
   workbenches: PlacedWorkbench[];
   zombies: Array<Pick<ZombieEntity, 'id' | 'x' | 'y' | 'facingAngle' | 'walkPhase' | 'hp' | 'maxHp' | 'hitFlashSec' | 'lungeAnimSec' | 'aggroed'>>;
@@ -208,6 +209,7 @@ export interface Game2CoopHandlers {
   onGuestBenchPickup?(benchId: string): void;
   onGuestDoorRepair?(delta: number): void;
   onGuestDoorReinforce?(): void;
+  onGuestQuestStage?(stageIndex: number): void;
   onGuestChestSync?(chest: Array<ItemStack | null>): void;
   onPeerNotice(msg: string): void;
   onHostClosed(): void;
@@ -375,6 +377,7 @@ export class Game2CoopSession {
       doorDurability: st.safeHouse.durability,
       doorMaxDurability: st.safeHouse.maxDurability,
       doorReinforced: st.safeHouse.reinforced,
+      mainQuestStage: st.mainQuest?.stageIndex ?? 0,
       chest: st.safeHouse.chest,
       workbenches: st.workbenches,
       zombies: st.zombies.map((z) => ({
@@ -429,6 +432,11 @@ export class Game2CoopSession {
   public sendGuestDoorReinforce(): void {
     if (this.role !== 'guest') return;
     this.sendRoomMsg({ type: 'guest_door_reinforce', senderId: this.localId });
+  }
+
+  public sendGuestQuestStage(stageIndex: number): void {
+    if (this.role !== 'guest') return;
+    this.sendRoomMsg({ type: 'guest_quest_stage', senderId: this.localId, stageIndex });
   }
 
   public sendChestSync(chest: Array<ItemStack | null>): void {
@@ -517,6 +525,10 @@ export class Game2CoopSession {
       }
       if (msg.type === 'guest_door_reinforce') {
         this.handlers.onGuestDoorReinforce?.();
+        return;
+      }
+      if (msg.type === 'guest_quest_stage') {
+        this.handlers.onGuestQuestStage?.(Number(msg.stageIndex ?? 0));
         return;
       }
       if (msg.type === 'guest_chest_sync' && Array.isArray(msg.chest)) {
