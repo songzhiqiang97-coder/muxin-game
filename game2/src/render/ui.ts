@@ -26,6 +26,7 @@ import {
   applyDirectZombieBiteToLocalPlayer,
   applyGame2LiveCheat,
   applyRemotePlayerAttack,
+  CAMPFIRE_COOK_ITEM_SEC,
   canReinforceDoor,
   canRepairDoor,
   claimCraftingGridOutput,
@@ -34,6 +35,7 @@ import {
   createNewGame2State,
   drainPendingSounds,
   findNearbyBed,
+  findNearbyCampfire,
   findNearbyWorkbench,
   formatCycleClock,
   getPlayerEffectiveAtk,
@@ -42,8 +44,10 @@ import {
   isNightTime,
   isPlayerNearChest,
   isPlayerNearDoor,
+  mountStonePotOnCampfire,
   moveOrSwapSlots,
   pickupWorkbench,
+  placeActiveCampfire,
   placeActiveWorkbench,
   quickTransferSlot,
   reinforceSafeHouseDoor,
@@ -65,6 +69,7 @@ import {
   addItemToInventory,
   createItemStack,
   getActiveMainHandItem,
+  getCookedItemForInput,
   getMaxStackForItem,
   getToolEfficiency,
   getToolKind,
@@ -72,12 +77,15 @@ import {
   ITEM_META,
 } from '../core/items';
 import {
+  BOIL_WATER_QUEST_TITLE,
+  BOIL_WATER_STAGES,
+  getCurrentBoilWaterStage,
   getCurrentMainQuestStage,
   MAIN_QUEST_TITLE,
   mergeSharedMainQuestStage,
   REINFORCE_GATE_STAGES,
 } from '../core/quests';
-import type { Game2State, ItemStack, PlacedWorkbench, RemotePlayerState } from '../core/types';
+import type { Game2State, ItemStack, PlacedCampfire, PlacedWorkbench, RemotePlayerState } from '../core/types';
 import {
   AUTO_SAVE_INTERVAL_SEC,
   formatKeyCodeLabel,
@@ -95,7 +103,12 @@ type RebindTarget =
   | { kind: 'action'; field: Exclude<keyof Game2Keybindings, 'hotbar'>; label: string }
   | { kind: 'hotbar'; index: number; label: string };
 
-type ExtendedSlotAddress = SlotAddress | { loc: 'bench'; index: number };
+type ExtendedSlotAddress =
+  | SlotAddress
+  | { loc: 'bench'; index: number }
+  | { loc: 'cfInput'; index: number }
+  | { loc: 'cfFuel' }
+  | { loc: 'cfOutput'; index: number };
 
 const HOLD_SKIP_NIGHT_SEC = 2.0;
 const HOLD_PICKUP_BENCH_SEC = 1.2;
@@ -111,6 +124,9 @@ function parseSlotDataset(el: HTMLElement): ExtendedSlotAddress | null {
   if (loc === 'craft') return { loc: 'craft', index: Number(el.dataset.slotIdx) };
   if (loc === 'chest') return { loc: 'chest', index: Number(el.dataset.slotIdx) };
   if (loc === 'bench') return { loc: 'bench', index: Number(el.dataset.slotIdx) };
+  if (loc === 'cfInput') return { loc: 'cfInput', index: Number(el.dataset.slotIdx) };
+  if (loc === 'cfFuel') return { loc: 'cfFuel' };
+  if (loc === 'cfOutput') return { loc: 'cfOutput', index: Number(el.dataset.slotIdx) };
   if (loc === 'offHand') return { loc: 'offHand' };
   if (loc === 'chestArmor') return { loc: 'chestArmor' };
   return null;
@@ -153,6 +169,8 @@ export class DoomsdayApp {
   private bagOpen = false;
   private chestOpen = false;
   private activeBenchId: string | null = null;
+  private activeCampfireId: string | null = null;
+  private lastCampfireItemsKey = '';
   private benchGrid: Array<ItemStack | null> = [];
   private subModal: SubModal = 'none';
   private rebinding: RebindTarget | null = null;
@@ -162,6 +180,7 @@ export class DoomsdayApp {
   private questCollapsed = false;
   private lastQuestUiKey = '';
   private lastSyncedGuestQuestStage = 0;
+  private lastSyncedGuestBoilStage = 0;
   private toastText = '';
   private toastTimer: number | null = null;
 
@@ -284,6 +303,7 @@ export class DoomsdayApp {
       !this.bagOpen &&
       !this.chestOpen &&
       this.activeBenchId === null &&
+      this.activeCampfireId === null &&
       this.subModal === 'none' &&
       this.state.status === 'playing'
     );
@@ -307,6 +327,7 @@ export class DoomsdayApp {
       this.returnBenchGridToInventory();
       this.activeBenchId = null;
     }
+    this.activeCampfireId = null;
     this.chestOpen = false;
     this.dragSource = null;
   }
@@ -493,6 +514,42 @@ export class DoomsdayApp {
     }
   }
 
+  private openCampfireModal(cf: PlacedCampfire): void {
+    if (this.screenMode !== 'playing' || this.paused || this.subModal !== 'none' || this.state.status !== 'playing') {
+      return;
+    }
+    this.unlockAudio();
+    if (this.bagOpen) {
+      returnCraftGridToInventory(this.state);
+      this.bagOpen = false;
+    }
+    if (this.activeBenchId !== null) {
+      this.returnBenchGridToInventory();
+      this.activeBenchId = null;
+    }
+    this.chestOpen = false;
+    this.activeCampfireId = cf.id;
+    this.lastCampfireItemsKey = '';
+    this.dragSource = null;
+    this.clearMovementInput();
+    soundEngine.play('bag_open');
+    this.syncModal();
+    this.syncHud();
+  }
+
+  private closeCampfireModal(): void {
+    if (this.activeCampfireId === null) return;
+    const cf = this.state.campfires.find((c) => c.id === this.activeCampfireId);
+    if (cf && this.coopSession) this.coopSession.sendCampfireSync(cf);
+    this.activeCampfireId = null;
+    this.lastCampfireItemsKey = '';
+    this.dragSource = null;
+    soundEngine.play('bag_close');
+    this.persist();
+    this.syncModal();
+    this.syncHud();
+  }
+
   private toggleBackpack(): void {
     if (this.screenMode !== 'playing' || this.paused || this.subModal !== 'none' || this.state.status !== 'playing') {
       return;
@@ -504,6 +561,10 @@ export class DoomsdayApp {
     }
     if (this.activeBenchId !== null) {
       this.closeWorkbenchModal();
+      return;
+    }
+    if (this.activeCampfireId !== null) {
+      this.closeCampfireModal();
       return;
     }
     this.bagOpen = !this.bagOpen;
@@ -612,12 +673,15 @@ export class DoomsdayApp {
         s.safeHouse.maxDurability = tick.doorMaxDurability;
         s.safeHouse.reinforced = tick.doorReinforced;
         if (typeof tick.mainQuestStage === 'number') {
-          mergeSharedMainQuestStage(s, tick.mainQuestStage);
+          mergeSharedMainQuestStage(s, tick.mainQuestStage, tick.boilWaterQuestStage);
         }
         if (!this.chestOpen) {
           s.safeHouse.chest = tick.chest;
         }
         s.workbenches = tick.workbenches;
+        if (Array.isArray(tick.campfires)) {
+          s.campfires = tick.campfires;
+        }
         s.drops = tick.drops;
         s.zombies = tick.zombies.map((tz) => ({
           ...tz,
@@ -686,6 +750,18 @@ export class DoomsdayApp {
         if (role !== 'host') return;
         this.state.workbenches = this.state.workbenches.filter((w) => w.id !== benchId);
       },
+      onGuestCampfirePlace: (cf: PlacedCampfire) => {
+        if (role !== 'host') return;
+        if (!this.state.campfires.some((c) => c.id === cf.id)) {
+          this.state.campfires.push(cf);
+        }
+      },
+      onGuestCampfireSync: (cf: PlacedCampfire) => {
+        if (role !== 'host') return;
+        const idx = this.state.campfires.findIndex((c) => c.id === cf.id);
+        if (idx >= 0) this.state.campfires[idx] = cf;
+        else this.state.campfires.push(cf);
+      },
       onGuestDoorRepair: (delta: number) => {
         if (role !== 'host') return;
         this.state.safeHouse.durability = Math.min(
@@ -698,9 +774,9 @@ export class DoomsdayApp {
         this.state.safeHouse.reinforced = true;
         this.state.safeHouse.drainAccumSec = 0;
       },
-      onGuestQuestStage: (stageIndex: number) => {
+      onGuestQuestStage: (reinforceStage: number, boilStage: number) => {
         if (role !== 'host') return;
-        mergeSharedMainQuestStage(this.state, stageIndex);
+        mergeSharedMainQuestStage(this.state, reinforceStage, boilStage);
       },
       onGuestChestSync: (chest: Array<ItemStack | null>) => {
         if (role !== 'host') return;
@@ -940,7 +1016,29 @@ export class DoomsdayApp {
       return;
     }
 
-    // 2. Near Placed Workbench -> short release opens workbench; hold F (1.2s) picks it up!
+    // 2. Near Placed Campfire:
+    //    - If hasPot === true -> press F opens Campfire Cooking Modal!
+    //    - If hasPot === false && holding stone_pot -> press F mounts Stone Pot!
+    const main = getActiveMainHandItem(p);
+    const nearCf = findNearbyCampfire(s);
+    if (nearCf) {
+      if (nearCf.hasPot) {
+        this.openCampfireModal(nearCf);
+        return;
+      }
+      if (main && main.itemId === 'stone_pot') {
+        const res = mountStonePotOnCampfire(s, nearCf.id);
+        this.flushPendingSounds();
+        if (res.ok) {
+          if (this.isCoopGuest()) this.coopSession!.sendCampfireSync(nearCf);
+          this.persist();
+          this.syncHud();
+        }
+        return;
+      }
+    }
+
+    // 2b. Near Placed Workbench -> short release opens workbench; hold F (1.2s) picks it up!
     const nearWb = findNearbyWorkbench(s);
     if (nearWb) {
       if (this.interactHoldMode === 'none') {
@@ -952,8 +1050,21 @@ export class DoomsdayApp {
       return;
     }
 
-    // 3. Holding a Workbench in active main hand -> press F places it on open floor!
-    const main = getActiveMainHandItem(p);
+    // 3. Holding a Campfire or Workbench in active main hand -> press F places it on open floor!
+    if (main && main.itemId === 'campfire') {
+      const res = placeActiveCampfire(s);
+      if (res.message) this.showToast(res.message);
+      this.flushPendingSounds();
+      if (res.ok) {
+        if (this.isCoopGuest() && res.campfire) {
+          this.coopSession!.sendGuestCampfirePlace(res.campfire);
+        }
+        this.persist();
+      }
+      this.syncHud();
+      return;
+    }
+
     if (main && getWorkbenchTierForItem(main.itemId) !== null) {
       const beforeCount = s.workbenches.length;
       const res = placeActiveWorkbench(s);
@@ -1092,6 +1203,8 @@ export class DoomsdayApp {
         e.preventDefault();
         if (this.chestOpen) {
           this.toggleChest();
+        } else if (this.activeCampfireId !== null) {
+          this.closeCampfireModal();
         } else if (this.activeBenchId !== null) {
           this.closeWorkbenchModal();
         } else if (this.bagOpen) {
@@ -1116,6 +1229,12 @@ export class DoomsdayApp {
         return;
       }
 
+      if (this.activeCampfireId !== null && code === keys.interact) {
+        e.preventDefault();
+        this.closeCampfireModal();
+        return;
+      }
+
       if (this.activeBenchId !== null && code === keys.interact) {
         e.preventDefault();
         this.closeWorkbenchModal();
@@ -1127,7 +1246,9 @@ export class DoomsdayApp {
         swapMainAndOffHand(this.state);
         this.persist();
         this.syncHud();
-        if (this.bagOpen || this.chestOpen || this.activeBenchId !== null) this.syncModal();
+        if (this.bagOpen || this.chestOpen || this.activeBenchId !== null || this.activeCampfireId !== null) {
+          this.syncModal();
+        }
         return;
       }
 
@@ -1135,11 +1256,13 @@ export class DoomsdayApp {
       if (hbIdx >= 0) {
         selectHotbarSlot(this.state, hbIdx);
         this.syncHud();
-        if (this.bagOpen || this.chestOpen || this.activeBenchId !== null) this.syncModal();
+        if (this.bagOpen || this.chestOpen || this.activeBenchId !== null || this.activeCampfireId !== null) {
+          this.syncModal();
+        }
         return;
       }
 
-      if (this.bagOpen || this.chestOpen || this.activeBenchId !== null) return;
+      if (this.bagOpen || this.chestOpen || this.activeBenchId !== null || this.activeCampfireId !== null) return;
 
       if (code === keys.interact) {
         e.preventDefault();
@@ -1203,7 +1326,7 @@ export class DoomsdayApp {
       stepGame2(
         this.state,
         dt,
-        this.bagOpen || this.chestOpen || this.activeBenchId !== null
+        this.bagOpen || this.chestOpen || this.activeBenchId !== null || this.activeCampfireId !== null
           ? { up: false, down: false, left: false, right: false }
           : this.input,
         {
@@ -1224,9 +1347,14 @@ export class DoomsdayApp {
         }
       }
 
-      if (this.isCoopGuest() && this.state.mainQuest && this.state.mainQuest.stageIndex > this.lastSyncedGuestQuestStage) {
-        this.lastSyncedGuestQuestStage = this.state.mainQuest.stageIndex;
-        this.coopSession!.sendGuestQuestStage(this.lastSyncedGuestQuestStage);
+      if (this.isCoopGuest()) {
+        const rStage = this.state.mainQuest?.stageIndex ?? 0;
+        const bStage = this.state.boilWaterQuest?.stageIndex ?? 0;
+        if (rStage > this.lastSyncedGuestQuestStage || bStage > this.lastSyncedGuestBoilStage) {
+          this.lastSyncedGuestQuestStage = Math.max(this.lastSyncedGuestQuestStage, rStage);
+          this.lastSyncedGuestBoilStage = Math.max(this.lastSyncedGuestBoilStage, bStage);
+          this.coopSession!.sendGuestQuestStage(this.lastSyncedGuestQuestStage, this.lastSyncedGuestBoilStage);
+        }
       }
 
       this.flushPendingSounds();
@@ -1334,6 +1462,9 @@ export class DoomsdayApp {
       this.lastHudSyncMs = nowMs;
       if (this.screenMode === 'playing') {
         this.syncHud();
+        if (this.activeCampfireId !== null) {
+          this.syncOpenCampfireLive();
+        }
         if (this.state.status === 'dead' || this.state.status === 'gameover') {
           this.syncModal();
         }
@@ -1366,6 +1497,7 @@ export class DoomsdayApp {
     const interactLabel = formatKeyCodeLabel(this.settings.keys.interact);
     const nearBed = findNearbyBed(s);
     const nearChest = !s.player.isSleeping && isPlayerNearChest(s);
+    const nearCf = !s.player.isSleeping ? findNearbyCampfire(s) : null;
     const nearWb = !s.player.isSleeping ? findNearbyWorkbench(s) : null;
     const sleeping = s.player.isSleeping;
     const showBed = sleeping || (nearBed !== null && sh.durability > 0);
@@ -1375,7 +1507,11 @@ export class DoomsdayApp {
     const showDoor = nearDoor && holdingHammer && doorNeedsWork;
 
     const mainItem = getActiveMainHandItem(s.player);
-    const holdingBench = !sleeping && !nearWb && mainItem !== null && getWorkbenchTierForItem(mainItem.itemId) !== null;
+    const showCampfirePrompt =
+      nearCf !== null && (nearCf.hasPot || (mainItem !== null && mainItem.itemId === 'stone_pot'));
+    const holdingCampfire = !sleeping && !showCampfirePrompt && !nearWb && mainItem !== null && mainItem.itemId === 'campfire';
+    const holdingBench =
+      !sleeping && !showCampfirePrompt && !nearWb && mainItem !== null && getWorkbenchTierForItem(mainItem.itemId) !== null;
 
     const repairOk = showDoor && sh.durability < sh.maxDurability && canRepairDoor(s).ok;
     const reinforceOk = showDoor && canReinforceDoor(s).ok;
@@ -1407,6 +1543,8 @@ export class DoomsdayApp {
     const doorScreenY = Math.round(sh.doorY - camY + 6);
     const wbScreenX = nearWb ? Math.round(nearWb.x - camX) : 0;
     const wbScreenY = nearWb ? Math.round(nearWb.y - camY - 22) : 0;
+    const cfScreenX = nearCf ? Math.round(nearCf.x - camX) : 0;
+    const cfScreenY = nearCf ? Math.round(nearCf.y - camY - 22) : 0;
     const playerScreenX = Math.round(s.player.x - camX);
     const playerScreenY = Math.round(s.player.y - camY - 40);
 
@@ -1414,6 +1552,8 @@ export class DoomsdayApp {
       showBed,
       nearChest,
       nearWb?.id ?? '',
+      showCampfirePrompt ? `${nearCf!.id}:${nearCf!.hasPot}` : '',
+      holdingCampfire,
       holdingBench,
       sleeping,
       waitingCoop,
@@ -1440,7 +1580,13 @@ export class DoomsdayApp {
         `;
       }
 
-      if (nearWb) {
+      if (showCampfirePrompt && nearCf) {
+        html += `
+          <div class="g2-world-anchor" id="g2CfAnchor" style="left:${cfScreenX}px;top:${cfScreenY}px">
+            <div class="g2-keycap-badge"><span>${interactLabel}</span></div>
+          </div>
+        `;
+      } else if (nearWb) {
         html += `
           <div class="g2-world-anchor" id="g2WbAnchor" style="left:${wbScreenX}px;top:${wbScreenY}px">
             <div class="g2-hold-ring-wrap">
@@ -1448,6 +1594,12 @@ export class DoomsdayApp {
               <div class="g2-keycap-badge"><span>${interactLabel}</span></div>
             </div>
             <div class="g2-world-subhint">短按使用 · 长按收回</div>
+          </div>
+        `;
+      } else if (holdingCampfire) {
+        html += `
+          <div class="g2-world-anchor" id="g2PlaceBenchAnchor" style="left:${playerScreenX}px;top:${playerScreenY}px">
+            <div class="g2-world-subhint">[${interactLabel}] 放置篝火（放置后不可收回）</div>
           </div>
         `;
       } else if (holdingBench) {
@@ -1489,6 +1641,7 @@ export class DoomsdayApp {
       moveEl('#g2BedAnchor', bedScreenX, bedScreenY);
       moveEl('#g2ChestAnchor', chestScreenX, chestScreenY);
       moveEl('#g2DoorAnchor', doorScreenX, doorScreenY);
+      moveEl('#g2CfAnchor', cfScreenX, cfScreenY);
       moveEl('#g2WbAnchor', wbScreenX, wbScreenY);
       moveEl('#g2PlaceBenchAnchor', playerScreenX, playerScreenY);
 
@@ -1564,45 +1717,63 @@ export class DoomsdayApp {
     }
 
     if (questBox) {
-      const q = this.state.mainQuest;
-      const total = REINFORCE_GATE_STAGES.length;
-      const stageIdx = q?.stageIndex ?? 0;
-      const done = Boolean(q?.completed);
-      const qKey = `${stageIdx}|${done}|${this.questCollapsed}`;
+      const q1 = this.state.mainQuest;
+      const q2 = this.state.boilWaterQuest;
+      const total1 = REINFORCE_GATE_STAGES.length;
+      const total2 = BOIL_WATER_STAGES.length;
+      const idx1 = q1?.stageIndex ?? 0;
+      const done1 = Boolean(q1?.completed);
+      const idx2 = q2?.stageIndex ?? 0;
+      const done2 = Boolean(q2?.completed);
+      const allDone = done1 && done2;
+      const qKey = `${idx1}|${done1}|${idx2}|${done2}|${this.questCollapsed}`;
       questBox.style.display = 'block';
-      questBox.classList.toggle('completed', done);
+      questBox.classList.toggle('completed', allDone);
 
       if (qKey !== this.lastQuestUiKey) {
         this.lastQuestUiKey = qKey;
-        const cur = q ? getCurrentMainQuestStage(q) : REINFORCE_GATE_STAGES[0];
-        const dotsHtml = REINFORCE_GATE_STAGES.map((_, idx) => {
-          const cls = idx < stageIdx ? 'done' : idx === stageIdx && !done ? 'active' : '';
+        const cur1 = q1 ? getCurrentMainQuestStage(q1) : REINFORCE_GATE_STAGES[0];
+        const cur2 = q2 ? getCurrentBoilWaterStage(q2) : BOIL_WATER_STAGES[0];
+
+        const dots1 = REINFORCE_GATE_STAGES.map((_, idx) => {
+          const cls = idx < idx1 ? 'done' : idx === idx1 && !done1 ? 'active' : '';
           return `<span class="g2-quest-dot ${cls}"></span>`;
         }).join('');
 
-        const stepText = done ? `${total}/${total}` : `${Math.min(total, stageIdx + 1)}/${total}`;
+        const dots2 = BOIL_WATER_STAGES.map((_, idx) => {
+          const cls = idx < idx2 ? 'done' : idx === idx2 && !done2 ? 'active' : '';
+          return `<span class="g2-quest-dot ${cls}"></span>`;
+        }).join('');
+
+        const step1 = done1 ? `${total1}/${total1}` : `${Math.min(total1, idx1 + 1)}/${total1}`;
+        const step2 = done2 ? `${total2}/${total2}` : `${Math.min(total2, idx2 + 1)}/${total2}`;
+
+        const q1Block = done1
+          ? `<div class="g2-quest-subhead done"><span>✅ ${MAIN_QUEST_TITLE}</span><span>${step1}</span></div>
+             <div class="g2-quest-hint">安全区大门已钢铁加固</div>
+             <div class="g2-quest-dots">${dots1}</div>`
+          : `<div class="g2-quest-subhead"><span>🛡️ ${MAIN_QUEST_TITLE}</span><span>${step1}</span></div>
+             <div class="g2-quest-stage">阶段 ${cur1!.stageNumber}：${cur1!.title}</div>
+             <div class="g2-quest-hint">提示：${cur1!.hint}</div>
+             <div class="g2-quest-dots">${dots1}</div>`;
+
+        const q2Block = done2
+          ? `<div class="g2-quest-subhead done"><span>✅ ${BOIL_WATER_QUEST_TITLE}</span><span>${step2}</span></div>
+             <div class="g2-quest-hint">已掌握篝火石锅烧水与烹饪</div>
+             <div class="g2-quest-dots dots-3">${dots2}</div>`
+          : `<div class="g2-quest-subhead"><span>🔥 ${BOIL_WATER_QUEST_TITLE}</span><span>${step2}</span></div>
+             <div class="g2-quest-stage">阶段 ${cur2!.stageNumber}：${cur2!.title}</div>
+             <div class="g2-quest-hint">提示：${cur2!.hint}</div>
+             <div class="g2-quest-dots dots-3">${dots2}</div>`;
+
         const bodyHtml = this.questCollapsed
           ? ''
-          : done
-          ? `
-              <div class="g2-quest-body">
-                <div class="g2-quest-stage">✅ 已完成全部阶段</div>
-                <div class="g2-quest-hint">安全区大门已钢铁加固，不再随时间降低耐久！</div>
-                <div class="g2-quest-dots">${dotsHtml}</div>
-              </div>
-            `
-          : `
-              <div class="g2-quest-body">
-                <div class="g2-quest-stage">阶段 ${cur!.stageNumber}：${cur!.title}</div>
-                <div class="g2-quest-hint">提示：${cur!.hint}</div>
-                <div class="g2-quest-dots">${dotsHtml}</div>
-              </div>
-            `;
+          : `<div class="g2-quest-body">${q1Block}<div class="g2-quest-divider"></div>${q2Block}</div>`;
 
         questBox.innerHTML = `
           <div class="g2-quest-head" id="g2QuestToggle" title="点击收起或展开主线任务">
-            <span class="g2-quest-title">${done ? '✅' : '📜'} 主线：${MAIN_QUEST_TITLE}</span>
-            <span class="g2-quest-step-badge">${stepText} ${this.questCollapsed ? '▸' : '▾'}</span>
+            <span class="g2-quest-title">${allDone ? '✅' : '📜'} 主线任务</span>
+            <span class="g2-quest-step-badge">${(done1 ? 1 : 0) + (done2 ? 1 : 0)}/2 ${this.questCollapsed ? '▸' : '▾'}</span>
           </div>
           ${bodyHtml}
         `;
@@ -2285,6 +2456,130 @@ export class DoomsdayApp {
     `;
   }
 
+  private getCampfireItemsKey(cf: PlacedCampfire): string {
+    const ser = (st: ItemStack | null) => (st ? `${st.itemId}:${st.count}` : '_');
+    return [
+      cf.hasPot ? '1' : '0',
+      cf.inputs.map(ser).join(','),
+      ser(cf.fuel),
+      cf.outputs.map(ser).join(','),
+    ].join('|');
+  }
+
+  private syncOpenCampfireLive(): void {
+    if (!this.activeCampfireId) return;
+    const cf = this.state.campfires.find((c) => c.id === this.activeCampfireId);
+    if (!cf) {
+      this.closeCampfireModal();
+      return;
+    }
+    const itemsKey = this.getCampfireItemsKey(cf);
+    if (itemsKey !== this.lastCampfireItemsKey) {
+      this.syncModal();
+      return;
+    }
+    // Smoothly update burn countdown & 3 input cooking progress bars in place without breaking drag!
+    const flameEl = this.root.querySelector<HTMLElement>('#cfFlameBadge');
+    if (flameEl) {
+      const burning = cf.burnRemainingSec > 0.05;
+      flameEl.classList.toggle('burning', burning);
+      flameEl.textContent = burning
+        ? `🔥 燃烧中 · 当前木头剩余 ${Math.ceil(cf.burnRemainingSec)}s`
+        : '🕯️ 待机 · 放木头与生米/面粉/水自动烹饪';
+    }
+    for (let i = 0; i < 3; i++) {
+      const fill = this.root.querySelector<HTMLElement>(`#cfCookFill_${i}`);
+      if (fill) {
+        const pct = Math.max(0, Math.min(100, (cf.cookProgressSec[i] / CAMPFIRE_COOK_ITEM_SEC) * 100));
+        fill.style.width = `${pct.toFixed(1)}%`;
+      }
+    }
+  }
+
+  private renderCampfireModalHtml(cf: PlacedCampfire): string {
+    const p = this.state.player;
+    const swapKeyLbl = formatKeyCodeLabel(this.settings.keys.swapHand);
+    const interactLbl = formatKeyCodeLabel(this.settings.keys.interact);
+    const burning = cf.burnRemainingSec > 0.05;
+
+    const inputsHtml = cf.inputs
+      .map((st, idx) => {
+        const pct = Math.max(0, Math.min(100, (cf.cookProgressSec[idx] / CAMPFIRE_COOK_ITEM_SEC) * 100));
+        return `
+          <div class="cf-slot-wrap">
+            ${this.renderSlotHtml({ loc: 'cfInput', index: idx }, st, { keyLabel: '食材', draggable: true })}
+            <div class="cf-cook-track"><div class="cf-cook-fill" id="cfCookFill_${idx}" style="width:${pct.toFixed(1)}%"></div></div>
+          </div>
+        `;
+      })
+      .join('');
+
+    const outputsHtml = cf.outputs
+      .map((st, idx) =>
+        this.renderSlotHtml({ loc: 'cfOutput', index: idx }, st, { keyLabel: '成品', draggable: true })
+      )
+      .join('');
+
+    const backpackHtml = p.backpack
+      .map((st, idx) => this.renderSlotHtml({ loc: 'backpack', index: idx }, st, { draggable: true }))
+      .join('');
+
+    const hotbarHtml = p.hotbar
+      .map((st, idx) =>
+        this.renderSlotHtml({ loc: 'hotbar', index: idx }, st, {
+          keyLabel: formatKeyCodeLabel(this.settings.keys.hotbar[idx]),
+          selected: idx === p.selectedHotbarIndex,
+          draggable: true,
+        })
+      )
+      .join('');
+
+    return `
+      <div class="mc-backdrop" id="mcCampfireBackdrop">
+        <div class="mc-window">
+          <div class="mc-win-head">
+            <div>
+              <div class="mc-win-title">🔥 篝火石锅烹饪</div>
+              <div class="mc-win-sub">每 1 份木材燃烧 1 分钟，每分钟每格烹饪 3 个物品（生米→熟米 / 面粉→馒头 / 水→开水，回复翻倍）</div>
+            </div>
+            <button id="mcCampfireCloseBtn" class="g2-btn">关闭 (${interactLbl})</button>
+          </div>
+
+          <div class="cf-stage-area">
+            <div class="cf-left-col">
+              <span class="mc-win-sub">待烹饪食物 / 饮用水（3 格）</span>
+              <div class="cf-inputs-row">${inputsHtml}</div>
+              <div class="cf-flame-badge ${burning ? 'burning' : ''}" id="cfFlameBadge">
+                ${burning ? `🔥 燃烧中 · 当前木头剩余 ${Math.ceil(cf.burnRemainingSec)}s` : '🕯️ 待机 · 放木头与生米/面粉/水自动烹饪'}
+              </div>
+              <div class="cf-slot-wrap">
+                ${this.renderSlotHtml({ loc: 'cfFuel' }, cf.fuel, { keyLabel: '燃料', draggable: true })}
+                <span class="mc-win-sub">木材（1 份 = 60 秒）</span>
+              </div>
+            </div>
+
+            <span class="mc-craft-arrow">➔</span>
+
+            <div class="cf-outputs-col">
+              <span class="mc-win-sub">烹饪成品（4 格）</span>
+              <div class="cf-outputs-grid">${outputsHtml}</div>
+              <span class="mc-win-sub">双击或 Shift+左键快速取出</span>
+            </div>
+          </div>
+
+          <div class="mc-section-lbl"><span>主背包（10×2 = 20 格）</span><span>双击/Shift+左键快速放入食材或木材 · 右键材料拆半</span></div>
+          <div class="mc-backpack-grid">${backpackHtml}</div>
+
+          <div class="mc-section-lbl"><span>快捷物品栏（副手 ${swapKeyLbl} + 1~9 共 10 格）</span></div>
+          <div class="mc-hotbar-modal-grid">
+            ${this.renderSlotHtml({ loc: 'offHand' }, p.equipment.offHand, { keyLabel: swapKeyLbl, draggable: true })}
+            ${hotbarHtml}
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
   // ==================== MODAL SYNC & DISPATCH ====================
 
   private syncModal(): void {
@@ -2585,6 +2880,23 @@ export class DoomsdayApp {
       return;
     }
 
+    // Campfire Stone Pot Cooking Modal
+    if (this.activeCampfireId !== null) {
+      const cf = this.state.campfires.find((c) => c.id === this.activeCampfireId);
+      if (!cf) {
+        this.closeCampfireModal();
+        return;
+      }
+      this.lastCampfireItemsKey = this.getCampfireItemsKey(cf);
+      modalSlot.innerHTML = this.renderCampfireModalHtml(cf);
+      modalSlot.querySelector('#mcCampfireCloseBtn')?.addEventListener('click', () => this.closeCampfireModal());
+      modalSlot.querySelector('#mcCampfireBackdrop')?.addEventListener('click', (e) => {
+        if (e.target === e.currentTarget) this.closeCampfireModal();
+      });
+      this.bindInventorySlots(modalSlot, false);
+      return;
+    }
+
     // Workbench Modal (3x3 or 5x5 + Interactive Recipe Book)
     if (this.activeBenchId !== null) {
       const wb = this.state.workbenches.find((w) => w.id === this.activeBenchId);
@@ -2829,10 +3141,18 @@ export class DoomsdayApp {
     this.bindInventorySlots(modalSlot, false);
   }
 
-  // ==================== EXTENDED DRAG-DROP (SUPPORTS 3x3 / 5x5 BENCH GRID!) ====================
+  // ==================== EXTENDED DRAG-DROP (SUPPORTS 3x3 / 5x5 BENCH & CAMPFIRE!) ====================
+
+  private getActiveCampfire(): PlacedCampfire | null {
+    if (!this.activeCampfireId) return null;
+    return this.state.campfires.find((c) => c.id === this.activeCampfireId) ?? null;
+  }
 
   private getExtSlot(addr: ExtendedSlotAddress): ItemStack | null {
     if (addr.loc === 'bench') return this.benchGrid[addr.index] ?? null;
+    if (addr.loc === 'cfInput') return this.getActiveCampfire()?.inputs[addr.index] ?? null;
+    if (addr.loc === 'cfFuel') return this.getActiveCampfire()?.fuel ?? null;
+    if (addr.loc === 'cfOutput') return this.getActiveCampfire()?.outputs[addr.index] ?? null;
     const p = this.state.player;
     if (addr.loc === 'hotbar') return p.hotbar[addr.index] ?? null;
     if (addr.loc === 'backpack') return p.backpack[addr.index] ?? null;
@@ -2847,6 +3167,19 @@ export class DoomsdayApp {
       this.benchGrid[addr.index] = val;
       return;
     }
+    const cf = this.getActiveCampfire();
+    if (addr.loc === 'cfInput') {
+      if (cf) cf.inputs[addr.index] = val;
+      return;
+    }
+    if (addr.loc === 'cfFuel') {
+      if (cf) cf.fuel = val;
+      return;
+    }
+    if (addr.loc === 'cfOutput') {
+      if (cf) cf.outputs[addr.index] = val;
+      return;
+    }
     const p = this.state.player;
     if (addr.loc === 'hotbar') p.hotbar[addr.index] = val;
     else if (addr.loc === 'backpack') p.backpack[addr.index] = val;
@@ -2857,13 +3190,34 @@ export class DoomsdayApp {
   }
 
   private moveExtSlots(from: ExtendedSlotAddress, to: ExtendedSlotAddress): { ok: boolean; message?: string } {
-    if (from.loc !== 'bench' && to.loc !== 'bench') {
-      return moveOrSwapSlots(this.state, from, to);
+    const isExt = (a: ExtendedSlotAddress) =>
+      a.loc === 'bench' || a.loc === 'cfInput' || a.loc === 'cfFuel' || a.loc === 'cfOutput';
+    if (!isExt(from) && !isExt(to)) {
+      return moveOrSwapSlots(this.state, from as SlotAddress, to as SlotAddress);
     }
     if (slotKey(from) === slotKey(to)) return { ok: false };
     const src = this.getExtSlot(from);
     const dst = this.getExtSlot(to);
     if (!src) return { ok: false };
+
+    if (to.loc === 'cfOutput') {
+      return { ok: false, message: '右侧成品栏只能取出烹饪完成的食物或开水' };
+    }
+    if (to.loc === 'cfInput' && getCookedItemForInput(src.itemId) === null) {
+      return { ok: false, message: '上方仅可放入生米、面粉或饮用水' };
+    }
+    if (to.loc === 'cfFuel' && src.itemId !== 'wood') {
+      return { ok: false, message: '下方燃料槽目前仅可放入木材' };
+    }
+    if (from.loc === 'cfInput' && dst && getCookedItemForInput(dst.itemId) === null) {
+      return { ok: false, message: '上方仅可放入生米、面粉或饮用水' };
+    }
+    if (from.loc === 'cfFuel' && dst && dst.itemId !== 'wood') {
+      return { ok: false, message: '下方燃料槽目前仅可放入木材' };
+    }
+    if (from.loc === 'cfOutput' && dst !== null) {
+      return { ok: false, message: '请拖到空格子或直接双击取出成品' };
+    }
     if (to.loc === 'chestArmor' && src.category !== 'armor') {
       return { ok: false, message: '胸甲栏只能穿戴护甲装备！' };
     }
@@ -2886,7 +3240,71 @@ export class DoomsdayApp {
     return { ok: true };
   }
 
+  private quickTransferInCampfire(addr: ExtendedSlotAddress): { ok: boolean; message?: string } {
+    const cf = this.getActiveCampfire();
+    if (!cf) return { ok: false };
+    const st = this.getExtSlot(addr);
+    if (!st) return { ok: false };
+
+    if (addr.loc === 'cfInput' || addr.loc === 'cfFuel' || addr.loc === 'cfOutput') {
+      if (addItemToInventory(this.state.player, st)) {
+        this.setExtSlot(addr, null);
+        return { ok: true };
+      }
+      return { ok: false, message: '背包与快捷栏已满' };
+    }
+
+    // From player inventory -> route wood to fuel slot, cookable food/water to top 3 input slots!
+    if (st.itemId === 'wood') {
+      const maxS = getMaxStackForItem('wood');
+      if (!cf.fuel) {
+        cf.fuel = st;
+        this.setExtSlot(addr, null);
+        return { ok: true };
+      }
+      if (cf.fuel.itemId === 'wood' && cf.fuel.count < maxS) {
+        const take = Math.min(st.count, maxS - cf.fuel.count);
+        cf.fuel.count += take;
+        st.count -= take;
+        if (st.count <= 0) this.setExtSlot(addr, null);
+        return { ok: true };
+      }
+      return { ok: false, message: '篝火燃料槽已满' };
+    }
+
+    if (getCookedItemForInput(st.itemId) !== null) {
+      const maxS = getMaxStackForItem(st.itemId);
+      for (let i = 0; i < 3 && st.count > 0; i++) {
+        const cur = cf.inputs[i];
+        if (cur && cur.itemId === st.itemId && cur.count < maxS) {
+          const take = Math.min(st.count, maxS - cur.count);
+          cur.count += take;
+          st.count -= take;
+        }
+      }
+      if (st.count <= 0) {
+        this.setExtSlot(addr, null);
+        return { ok: true };
+      }
+      for (let i = 0; i < 3; i++) {
+        if (!cf.inputs[i]) {
+          cf.inputs[i] = st;
+          this.setExtSlot(addr, null);
+          return { ok: true };
+        }
+      }
+      return { ok: false, message: '篝火上方 3 个食材槽已满' };
+    }
+
+    return quickTransferSlot(this.state, addr as SlotAddress, false);
+  }
+
   private bindInventorySlots(modalSlot: HTMLElement, preferChest: boolean): void {
+    const syncCoopIfCampfire = () => {
+      const cf = this.getActiveCampfire();
+      if (cf && this.coopSession) this.coopSession.sendCampfireSync(cf);
+    };
+
     modalSlot.querySelectorAll<HTMLButtonElement>('.mc-slot[data-slot-loc]').forEach((btn) => {
       const addr = parseSlotDataset(btn);
       if (!addr) return;
@@ -2913,46 +3331,46 @@ export class DoomsdayApp {
         this.dragSource = null;
         if (res.message) this.showToast(res.message);
         if (preferChest && this.coopSession) this.coopSession.sendChestSync(this.state.safeHouse.chest);
+        syncCoopIfCampfire();
         this.persist();
         this.syncModal();
         this.syncHud();
       });
+
+      const handleQuickMove = () => {
+        if (this.activeCampfireId !== null) {
+          const res = this.quickTransferInCampfire(addr);
+          if (res.message) this.showToast(res.message);
+          syncCoopIfCampfire();
+          this.persist();
+          this.syncModal();
+          this.syncHud();
+          return;
+        }
+        if (addr.loc === 'bench') {
+          const st = this.benchGrid[addr.index];
+          if (st && addItemToInventory(this.state.player, st)) {
+            this.benchGrid[addr.index] = null;
+          }
+          this.syncModal();
+          this.syncHud();
+          return;
+        }
+        const res = quickTransferSlot(this.state, addr as SlotAddress, preferChest);
+        if (res.message) this.showToast(res.message);
+        if (preferChest && this.coopSession) this.coopSession.sendChestSync(this.state.safeHouse.chest);
+        this.persist();
+        this.syncModal();
+        this.syncHud();
+      };
 
       btn.addEventListener('click', (e) => {
         if (!e.shiftKey) return;
-        if (addr.loc === 'bench') {
-          const st = this.benchGrid[addr.index];
-          if (st && addItemToInventory(this.state.player, st)) {
-            this.benchGrid[addr.index] = null;
-          }
-          this.syncModal();
-          this.syncHud();
-          return;
-        }
-        const res = quickTransferSlot(this.state, addr, preferChest);
-        if (res.message) this.showToast(res.message);
-        if (preferChest && this.coopSession) this.coopSession.sendChestSync(this.state.safeHouse.chest);
-        this.persist();
-        this.syncModal();
-        this.syncHud();
+        handleQuickMove();
       });
 
       btn.addEventListener('dblclick', () => {
-        if (addr.loc === 'bench') {
-          const st = this.benchGrid[addr.index];
-          if (st && addItemToInventory(this.state.player, st)) {
-            this.benchGrid[addr.index] = null;
-          }
-          this.syncModal();
-          this.syncHud();
-          return;
-        }
-        const res = quickTransferSlot(this.state, addr, preferChest);
-        if (res.message) this.showToast(res.message);
-        if (preferChest && this.coopSession) this.coopSession.sendChestSync(this.state.safeHouse.chest);
-        this.persist();
-        this.syncModal();
-        this.syncHud();
+        handleQuickMove();
       });
 
       btn.addEventListener('contextmenu', (e) => {
@@ -2960,7 +3378,6 @@ export class DoomsdayApp {
         const st = this.getExtSlot(addr);
         if (!st) return;
 
-        // Right-click on stackable material splits stack in half (super handy for 2x2 / 3x3 / 5x5 crafting!)
         if (addr.loc === 'bench') {
           if (ITEM_META[st.itemId].stackable && st.count >= 2) {
             const half = Math.floor(st.count / 2);
@@ -2975,8 +3392,12 @@ export class DoomsdayApp {
           return;
         }
 
+        if (addr.loc === 'cfInput' || addr.loc === 'cfFuel' || addr.loc === 'cfOutput') {
+          return;
+        }
+
         if (st.category === 'material' || (e.shiftKey && ITEM_META[st.itemId].stackable)) {
-          const sp = splitSlotStack(this.state, addr);
+          const sp = splitSlotStack(this.state, addr as SlotAddress);
           if (sp.ok) {
             this.persist();
             this.syncModal();
@@ -2985,7 +3406,7 @@ export class DoomsdayApp {
           return;
         }
 
-        const res = useConsumableAtSlot(this.state, addr);
+        const res = useConsumableAtSlot(this.state, addr as SlotAddress);
         if (res.ok) {
           this.persist();
           this.syncModal();

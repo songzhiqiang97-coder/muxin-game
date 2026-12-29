@@ -46,7 +46,31 @@ export const ITEM_META: Record<ItemId, ItemMeta> = {
     category: 'water',
     rarity: 'white',
     stackable: true,
-    description: () => `瓶装净水：饮用回复 +${getGame2Config().water.waterRestore} 点水分。`,
+    description: () => `瓶装净水：饮用回复 +${getGame2Config().water.waterRestore} 点水分；放入篝火石锅可烧成开水(回复翻倍)。`,
+  },
+  cooked_rice: {
+    id: 'cooked_rice',
+    name: '熟米',
+    category: 'food',
+    rarity: 'green',
+    stackable: true,
+    description: () => `热腾腾的米饭：食用回复 +${getGame2Config().food.riceRestore * 2} 点食物（生米的 2 倍）。`,
+  },
+  steamed_bun: {
+    id: 'steamed_bun',
+    name: '馒头',
+    category: 'food',
+    rarity: 'green',
+    stackable: true,
+    description: () => `松软的热馒头：食用回复 +${getGame2Config().food.flourRestore * 2} 点食物（面粉的 2 倍）。`,
+  },
+  boiled_water: {
+    id: 'boiled_water',
+    name: '开水',
+    category: 'water',
+    rarity: 'green',
+    stackable: true,
+    description: () => `烧开的热水：饮用回复 +${getGame2Config().water.waterRestore * 2} 点水分（饮用水的 2 倍）。`,
   },
   wood: {
     id: 'wood',
@@ -232,9 +256,32 @@ export const ITEM_META: Record<ItemId, ItemMeta> = {
     category: 'bench',
     rarity: 'blue',
     stackable: false,
-    description: () => `三级工作台（5×5）：右键放置到地面后按 F 使用，可合成全等级（木/石/铁）工具。`,
+    description: () => `三级工作台（5×5）：手持按 F 放置，可合成全等级（木/石/铁）工具。`,
+  },
+  campfire: {
+    id: 'campfire',
+    name: '篝火',
+    category: 'bench',
+    rarity: 'white',
+    stackable: false,
+    description: () => `野外灶台：手持按 F 放置到地面（放置后不可拿取），架上石锅后可烧开水与烹饪熟食。`,
+  },
+  stone_pot: {
+    id: 'stone_pot',
+    name: '石锅',
+    category: 'bench',
+    rarity: 'green',
+    stackable: false,
+    description: () => `烹饪石锅：手持靠近已放置的篝火按 F 架在篝火上，用于烹饪熟米、馒头与开水。`,
   },
 };
+
+export function getCookedItemForInput(itemId: ItemId): 'cooked_rice' | 'steamed_bun' | 'boiled_water' | null {
+  if (itemId === 'rice') return 'cooked_rice';
+  if (itemId === 'flour') return 'steamed_bun';
+  if (itemId === 'water_bottle') return 'boiled_water';
+  return null;
+}
 
 export function getWorkbenchTierForItem(itemId: ItemId): WorkbenchTier | null {
   if (itemId === 'wood_bench') return 1;

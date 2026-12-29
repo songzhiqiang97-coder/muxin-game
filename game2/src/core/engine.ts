@@ -11,6 +11,7 @@ import {
   CRAFT_GRID_SIZE,
   createItemStack,
   getActiveMainHandItem,
+  getCookedItemForInput,
   getMaxStackForItem,
   getToolEfficiency,
   getToolKind,
@@ -20,12 +21,17 @@ import {
   ITEM_META,
 } from './items';
 import { findZombiePath } from './pathfinding';
-import { createInitialMainQuest, evaluateMainQuestProgress, MAIN_QUEST_TITLE } from './quests';
+import {
+  createInitialBoilWaterQuest,
+  createInitialMainQuest,
+  evaluateMainQuestProgress,
+} from './quests';
 import type {
   Game2LiveCheat,
   Game2State,
   HouseLayoutType,
   ItemStack,
+  PlacedCampfire,
   PlacedWorkbench,
   SafeHouseBed,
   SafeHouseState,
@@ -198,6 +204,20 @@ export function findNearbyWorkbench(state: Game2State): PlacedWorkbench | null {
     if (d <= bestD) {
       bestD = d;
       best = wb;
+    }
+  }
+  return best;
+}
+
+export function findNearbyCampfire(state: Game2State): PlacedCampfire | null {
+  const p = state.player;
+  let best: PlacedCampfire | null = null;
+  let bestD = 78;
+  for (const cf of state.campfires) {
+    const d = Math.hypot(p.x - cf.x, p.y - cf.y);
+    if (d <= bestD) {
+      bestD = d;
+      best = cf;
     }
   }
   return best;
@@ -552,8 +572,10 @@ export function createNewGame2State(customSeed?: string, mode: 'solo' | 'coop' =
     safeHouse,
     houses,
     workbenches: [],
+    campfires: [],
     remotePlayers: [],
     mainQuest: createInitialMainQuest(),
+    boilWaterQuest: createInitialBoilWaterQuest(),
     lastHouseLootDay: 1,
     obstacles,
     zombies: [],
@@ -1292,12 +1314,28 @@ export function useConsumableAtSlot(state: Game2State, addr: SlotAddress): { ok:
     addWorldFloat(state, p.x, p.y - 26, `+${val} 食物`, '#fbbf24');
     return { ok: true };
   }
+  if (stack.itemId === 'cooked_rice' || stack.itemId === 'steamed_bun') {
+    const val = (stack.itemId === 'cooked_rice' ? cfg.food.riceRestore : cfg.food.flourRestore) * 2;
+    p.food = Math.min(p.maxFood, p.food + val);
+    stack.count--;
+    if (stack.count <= 0) setSlotStack(state, addr, null);
+    addWorldFloat(state, p.x, p.y - 26, `+${val} 食物`, '#facc15');
+    return { ok: true };
+  }
   if (stack.itemId === 'water_bottle') {
     const val = cfg.water.waterRestore;
     p.water = Math.min(p.maxWater, p.water + val);
     stack.count--;
     if (stack.count <= 0) setSlotStack(state, addr, null);
     addWorldFloat(state, p.x, p.y - 26, `+${val} 水分`, '#38bdf8');
+    return { ok: true };
+  }
+  if (stack.itemId === 'boiled_water') {
+    const val = cfg.water.waterRestore * 2;
+    p.water = Math.min(p.maxWater, p.water + val);
+    stack.count--;
+    if (stack.count <= 0) setSlotStack(state, addr, null);
+    addWorldFloat(state, p.x, p.y - 26, `+${val} 水分`, '#7dd3fc');
     return { ok: true };
   }
   if (stack.itemId === 'bandage') {
@@ -1471,6 +1509,206 @@ export function pickupWorkbench(state: Game2State, benchId: string): { ok: boole
   return { ok: true };
 }
 
+// =========================================================================
+// Campfire Placement (Permanent), Stone Pot Mounting & Auto Cooking Loop
+// =========================================================================
+
+export const CAMPFIRE_WOOD_BURN_SEC = 60; // 1 wood burns 1 minute
+export const CAMPFIRE_COOK_ITEM_SEC = 20; // 3 items per minute per input slot!
+
+/**
+ * Places the Campfire held in active main hand onto open floor.
+ * Permanent once placed (cannot be picked up!), so automatically avoids doorways, beds, chest & benches.
+ */
+export function placeActiveCampfire(state: Game2State): { ok: boolean; campfire?: PlacedCampfire; message?: string } {
+  if (state.status !== 'playing') return { ok: false };
+  const p = state.player;
+  const main = getActiveMainHandItem(p);
+  if (!main || main.itemId !== 'campfire') return { ok: false };
+
+  const sh = state.safeHouse;
+  const candidates: Array<[number, number]> = [
+    [p.x + Math.cos(p.facingAngle) * 44, p.y + Math.sin(p.facingAngle) * 44],
+    [p.x + 44, p.y],
+    [p.x - 44, p.y],
+    [p.x, p.y + 44],
+    [p.x, p.y - 44],
+    [p.x, p.y],
+  ];
+
+  for (const [cx, cy] of candidates) {
+    if (isBlockedForEntity(state, cx, cy, 20, false)) continue;
+    if (Math.hypot(cx - sh.doorX, cy - sh.doorY) < 64) continue;
+    if (sh.beds.some((b) => Math.hypot(cx - b.x, cy - b.y) < 54)) continue;
+    if (Math.hypot(cx - sh.chestX, cy - sh.chestY) < 50) continue;
+    if (state.workbenches.some((wb) => Math.hypot(cx - wb.x, cy - wb.y) < 46)) continue;
+    if (state.campfires.some((cf) => Math.hypot(cx - cf.x, cy - cf.y) < 48)) continue;
+    const nearHouseDoor = state.houses.some((hs) =>
+      hs.entrances.some((e) => Math.hypot(cx - (e.x + e.w / 2), cy - (e.y + e.h / 2)) < 56)
+    );
+    if (nearHouseDoor) continue;
+
+    const cf: PlacedCampfire = {
+      id: `cf_${state.nextId++}`,
+      x: cx,
+      y: cy,
+      hasPot: false,
+      inputs: [null, null, null],
+      fuel: null,
+      outputs: [null, null, null, null],
+      burnRemainingSec: 0,
+      cookProgressSec: [0, 0, 0],
+    };
+    state.campfires.push(cf);
+    p.hotbar[p.selectedHotbarIndex] = null;
+    emitSound(state, 'door_repair');
+    addWorldFloat(state, cx, cy - 22, '🔥 放置篝火', '#fb923c');
+    syncMainQuestState(state);
+    return { ok: true, campfire: cf };
+  }
+
+  return { ok: false, message: '附近空间不足或距离门口过近，无法放置篝火' };
+}
+
+/**
+ * Mounts the Stone Pot held in active main hand onto a nearby unpotted Campfire.
+ */
+export function mountStonePotOnCampfire(
+  state: Game2State,
+  campfireId: string
+): { ok: boolean; message?: string } {
+  if (state.status !== 'playing') return { ok: false };
+  const p = state.player;
+  const main = getActiveMainHandItem(p);
+  if (!main || main.itemId !== 'stone_pot') return { ok: false };
+  const cf = state.campfires.find((c) => c.id === campfireId);
+  if (!cf || cf.hasPot) return { ok: false };
+
+  cf.hasPot = true;
+  p.hotbar[p.selectedHotbarIndex] = null;
+  emitSound(state, 'door_repair');
+  addWorldFloat(state, cf.x, cf.y - 24, '🍲 已架上石锅！', '#fde047');
+  syncMainQuestState(state);
+  return { ok: true };
+}
+
+function canFitCookedOutput(
+  outputs: [ItemStack | null, ItemStack | null, ItemStack | null, ItemStack | null],
+  cookedId: 'cooked_rice' | 'steamed_bun' | 'boiled_water'
+): boolean {
+  const maxS = getMaxStackForItem(cookedId);
+  for (const slot of outputs) {
+    if (!slot) return true;
+    if (slot.itemId === cookedId && slot.count < maxS) return true;
+  }
+  return false;
+}
+
+function insertCookedOutput(
+  state: Game2State,
+  outputs: [ItemStack | null, ItemStack | null, ItemStack | null, ItemStack | null],
+  cookedId: 'cooked_rice' | 'steamed_bun' | 'boiled_water'
+): boolean {
+  const maxS = getMaxStackForItem(cookedId);
+  for (const slot of outputs) {
+    if (slot && slot.itemId === cookedId && slot.count < maxS) {
+      slot.count += 1;
+      return true;
+    }
+  }
+  for (let i = 0; i < outputs.length; i++) {
+    if (!outputs[i]) {
+      outputs[i] = createItemStack(`cook_${state.nextId++}`, cookedId, 1);
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Advances all potted campfires in real time (and during skip-night!).
+ * - Pauses fuel burn automatically if no input slot can cook OR all 4 outputs are full (zero waste!).
+ * - 1 wood = 60s burn; every 20s each occupied cookable top slot finishes 1 item (= 3 items/min per slot).
+ */
+export function stepCampfires(state: Game2State, totalElapsedSec: number): void {
+  if (!state.campfires || state.campfires.length === 0 || totalElapsedSec <= 0) return;
+
+  let remaining = totalElapsedSec;
+  while (remaining > 0.0001) {
+    const subDt = Math.min(5, remaining);
+    remaining -= subDt;
+
+    for (const cf of state.campfires) {
+      if (!cf.hasPot) continue;
+
+      const activeIndices: number[] = [];
+      for (let i = 0; i < 3; i++) {
+        const inp = cf.inputs[i];
+        const cooked = inp ? getCookedItemForInput(inp.itemId) : null;
+        if (inp && inp.count > 0 && cooked && canFitCookedOutput(cf.outputs, cooked)) {
+          activeIndices.push(i);
+        } else if (!inp || !cooked) {
+          cf.cookProgressSec[i] = 0;
+        }
+      }
+
+      // Pause cleanly if nothing can cook right now (no empty fuel burn, no lost items!)
+      if (activeIndices.length === 0) continue;
+
+      let stepLeft = subDt;
+      while (stepLeft > 0.0001) {
+        if (cf.burnRemainingSec <= 0.0001) {
+          if (cf.fuel && cf.fuel.itemId === 'wood' && cf.fuel.count > 0) {
+            cf.fuel.count -= 1;
+            if (cf.fuel.count <= 0) cf.fuel = null;
+            cf.burnRemainingSec = CAMPFIRE_WOOD_BURN_SEC;
+          } else {
+            cf.burnRemainingSec = 0;
+            break;
+          }
+        }
+
+        const dtBurn = Math.min(stepLeft, cf.burnRemainingSec);
+        cf.burnRemainingSec = Math.max(0, cf.burnRemainingSec - dtBurn);
+        stepLeft -= dtBurn;
+
+        let anyStillCookable = false;
+        for (let i = 0; i < 3; i++) {
+          const inp = cf.inputs[i];
+          const cooked = inp ? getCookedItemForInput(inp.itemId) : null;
+          if (!inp || inp.count <= 0 || !cooked || !canFitCookedOutput(cf.outputs, cooked)) continue;
+
+          cf.cookProgressSec[i] += dtBurn;
+          while (cf.cookProgressSec[i] >= CAMPFIRE_COOK_ITEM_SEC) {
+            if (!cf.inputs[i] || cf.inputs[i]!.count <= 0) {
+              cf.cookProgressSec[i] = 0;
+              break;
+            }
+            if (!canFitCookedOutput(cf.outputs, cooked)) {
+              cf.cookProgressSec[i] = CAMPFIRE_COOK_ITEM_SEC;
+              break;
+            }
+            cf.cookProgressSec[i] -= CAMPFIRE_COOK_ITEM_SEC;
+            insertCookedOutput(state, cf.outputs, cooked);
+            cf.inputs[i]!.count -= 1;
+            if (cf.inputs[i]!.count <= 0) {
+              cf.inputs[i] = null;
+              cf.cookProgressSec[i] = 0;
+              break;
+            }
+          }
+
+          const remInp = cf.inputs[i];
+          if (remInp && remInp.count > 0 && canFitCookedOutput(cf.outputs, cooked)) {
+            anyStillCookable = true;
+          }
+        }
+        if (!anyStillCookable) break;
+      }
+    }
+  }
+}
+
 export function returnCraftGridToInventory(state: Game2State): void {
   for (let i = 0; i < state.player.craftGrid.length; i++) {
     const item = state.player.craftGrid[i];
@@ -1566,8 +1804,9 @@ export function skipNightBySleeping(state: Game2State): { ok: boolean; message?:
   const cycleTotal = cfg.zombie.dayDurationSec + cfg.zombie.nightDurationSec;
   const remainingNightSec = Math.max(1, cycleTotal - state.timeInCycleSec);
   const mins = remainingNightSec / 60;
-  const foodCost = mins * cfg.player.foodDrainPerMin;
-  const waterCost = mins * cfg.player.waterDrainPerMin;
+  // Sleeping halves food & water drain!
+  const foodCost = mins * cfg.player.foodDrainPerMin * 0.5;
+  const waterCost = mins * cfg.player.waterDrainPerMin * 0.5;
   if (p.food - foodCost <= 0 || p.water - waterCost <= 0) {
     return {
       ok: false,
@@ -1585,6 +1824,7 @@ export function skipNightBySleeping(state: Game2State): { ok: boolean; message?:
       state.safeHouse.durability - Math.floor(mins * cfg.player.safeHouseDrainPerMin)
     );
   }
+  stepCampfires(state, remainingNightSec);
   p.poison = null;
   wakeUpFromBed(state);
   state.day += 1;
@@ -1827,13 +2067,14 @@ export function applyGame2LiveCheat(state: Game2State, cmd: Game2LiveCheat): voi
 export function syncMainQuestState(state: Game2State): boolean {
   const res = evaluateMainQuestProgress(state);
   if (!res.advanced) return false;
-  if (res.questJustCompleted) {
-    addWorldFloat(state, state.player.x, state.player.y - 48, `🎉 主线完成：${MAIN_QUEST_TITLE}！`, '#4ade80');
-    addSurvivalLog(state, `🎉 主线任务「${MAIN_QUEST_TITLE}」全部 6 个阶段已完成！`, 'system');
+  if (res.questJustCompleted && res.completedQuestNames.length > 0) {
+    const names = res.completedQuestNames.join(' / ');
+    addWorldFloat(state, state.player.x, state.player.y - 48, `🎉 主线完成：${names}！`, '#4ade80');
+    addSurvivalLog(state, `🎉 主线任务「${names}」已全部完成！`, 'system');
   } else {
     const lastTitle = res.completedStageTitles[res.completedStageTitles.length - 1];
     addWorldFloat(state, state.player.x, state.player.y - 48, `📜 完成：${lastTitle}`, '#fde047');
-    addSurvivalLog(state, `📜 主线「${MAIN_QUEST_TITLE}」达成阶段：${res.completedStageTitles.join(' → ')}`, 'system');
+    addSurvivalLog(state, `📜 主线推进：${res.completedStageTitles.join(' → ')}`, 'system');
   }
   return true;
 }
@@ -1901,8 +2142,10 @@ export function stepGame2(
     if (p.slashAnimSec > 0) p.slashAnimSec = Math.max(0, p.slashAnimSec - dt);
     if (p.hitFlashSec > 0) p.hitFlashSec = Math.max(0, p.hitFlashSec - dt);
 
-    p.food = Math.max(0, p.food - (cfg.player.foodDrainPerMin / 60) * gameDt);
-    p.water = Math.max(0, p.water - (cfg.player.waterDrainPerMin / 60) * gameDt);
+    // Sleeping in Safe House halves food & water drain!
+    const sleepDrainMult = p.isSleeping && p.inSafeZone && state.safeHouse.durability > 0 ? 0.5 : 1;
+    p.food = Math.max(0, p.food - (cfg.player.foodDrainPerMin / 60) * gameDt * sleepDrainMult);
+    p.water = Math.max(0, p.water - (cfg.player.waterDrainPerMin / 60) * gameDt * sleepDrainMult);
 
     if (p.isSleeping && p.inSafeZone && state.safeHouse.durability > 0) {
       p.sanity = Math.min(p.maxSanity, p.sanity + (cfg.player.sleepSanityRegenPerMin / 60) * gameDt);
@@ -1961,6 +2204,11 @@ export function stepGame2(
     state.deathReason = '安全区大门已被破坏，丧尸涌入安全区，游戏结束！';
     p.isSleeping = false;
     return;
+  }
+
+  // Host/Solo authoritative Campfire cooking loop (runs continuously in background!)
+  if (!isGuest) {
+    stepCampfires(state, gameDt);
   }
 
   // Local drop pickup (when alive)

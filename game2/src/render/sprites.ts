@@ -178,6 +178,43 @@ export const ITEM_SVG: Record<ItemId, string> = {
     <path d="M11 7 V33 M17 7 V33 M23 7 V33 M29 7 V33 M5 13 H35 M5 19 H35 M5 25 H35" stroke="#334155" stroke-width="1"/>
     <rect x="8" y="9" width="24" height="4" rx="1" fill="#38bdf8" opacity="0.65"/>
   </svg>`,
+
+  cooked_rice: `<svg viewBox="0 0 40 40" xmlns="http://www.w3.org/2000/svg">
+    <path d="M7 21 H33 C33 29 28 34 20 34 C12 34 7 29 7 21 Z" fill="#b45309" stroke="#451a03" stroke-width="1.8"/>
+    <path d="M9 21 C10 13 15 11 20 11 C25 11 30 13 31 21 Z" fill="#fefce8" stroke="#ca8a04" stroke-width="1.4"/>
+    <path d="M14 9 Q15 6 14 4 M20 8 Q21 5 20 3 M26 9 Q27 6 26 4" stroke="#e2e8f0" stroke-width="1.5" stroke-linecap="round" fill="none" opacity="0.8"/>
+  </svg>`,
+
+  steamed_bun: `<svg viewBox="0 0 40 40" xmlns="http://www.w3.org/2000/svg">
+    <ellipse cx="20" cy="25" rx="14" ry="9" fill="#fef3c7" stroke="#b45309" stroke-width="1.8"/>
+    <path d="M8 24 C8 14 14 11 20 11 C26 11 32 14 32 24" fill="#fffbeb" stroke="#d97706" stroke-width="1.6"/>
+    <path d="M15 9 Q16 6 15 4 M22 8 Q23 5 22 3" stroke="#e2e8f0" stroke-width="1.5" stroke-linecap="round" fill="none" opacity="0.8"/>
+  </svg>`,
+
+  boiled_water: `<svg viewBox="0 0 40 40" xmlns="http://www.w3.org/2000/svg">
+    <rect x="11" y="13" width="18" height="21" rx="4" fill="#38bdf8" stroke="#0369a1" stroke-width="2"/>
+    <rect x="15" y="8" width="10" height="5" rx="1.5" fill="#bae6fd" stroke="#0369a1" stroke-width="1.5"/>
+    <path d="M14 23 Q20 20 26 23" stroke="#e0f2fe" stroke-width="2" fill="none"/>
+    <circle cx="17" cy="28" r="1.8" fill="#f0f9ff"/>
+    <circle cx="23" cy="26" r="1.4" fill="#f0f9ff"/>
+    <path d="M16 6 Q17 3 16 1 M24 6 Q25 3 24 1" stroke="#e0f2fe" stroke-width="1.5" stroke-linecap="round" fill="none"/>
+  </svg>`,
+
+  campfire: `<svg viewBox="0 0 40 40" xmlns="http://www.w3.org/2000/svg">
+    <circle cx="11" cy="29" r="3.5" fill="#78716c" stroke="#292524" stroke-width="1.2"/>
+    <circle cx="29" cy="29" r="3.5" fill="#78716c" stroke="#292524" stroke-width="1.2"/>
+    <circle cx="20" cy="33" r="3.5" fill="#78716c" stroke="#292524" stroke-width="1.2"/>
+    <path d="M9 30 L31 23 M9 23 L31 30" stroke="#7c2d12" stroke-width="4" stroke-linecap="round"/>
+    <path d="M20 7 C25 14 28 19 25 25 C23 28 17 28 15 25 C12 19 15 14 20 7 Z" fill="#f97316"/>
+    <path d="M20 13 C23 17 24 21 22 24 C21 26 19 26 18 24 C16 21 17 17 20 13 Z" fill="#fde047"/>
+  </svg>`,
+
+  stone_pot: `<svg viewBox="0 0 40 40" xmlns="http://www.w3.org/2000/svg">
+    <path d="M8 14 H32 L30 28 C29 33 25 35 20 35 C15 35 11 33 10 28 Z" fill="#78716c" stroke="#292524" stroke-width="2"/>
+    <ellipse cx="20" cy="14" rx="12" ry="4" fill="#a8a29e" stroke="#292524" stroke-width="1.8"/>
+    <ellipse cx="20" cy="14" rx="9" ry="2.4" fill="#44403c"/>
+    <path d="M6 16 H9 M31 16 H34" stroke="#44403c" stroke-width="3" stroke-linecap="round"/>
+  </svg>`,
 };
 
 // Cached Image objects so Canvas can draw the crisp SVG textures at 60fps

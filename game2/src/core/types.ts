@@ -8,6 +8,9 @@ export type ItemId =
   | 'rice'
   | 'flour'
   | 'water_bottle'
+  | 'cooked_rice'
+  | 'steamed_bun'
+  | 'boiled_water'
   | 'wood'
   | 'stone'
   | 'iron'
@@ -26,7 +29,9 @@ export type ItemId =
   | 'iron_hammer'
   | 'wood_bench'
   | 'stone_bench'
-  | 'iron_bench';
+  | 'iron_bench'
+  | 'campfire'
+  | 'stone_pot';
 
 export type WorkbenchTier = 1 | 2 | 3;
 
@@ -36,6 +41,23 @@ export interface PlacedWorkbench {
   itemId: 'wood_bench' | 'stone_bench' | 'iron_bench';
   x: number;
   y: number;
+}
+
+export interface PlacedCampfire {
+  id: string;
+  x: number;
+  y: number;
+  hasPot: boolean;
+  /** Top 3 input slots (raw rice / flour / water_bottle) */
+  inputs: [ItemStack | null, ItemStack | null, ItemStack | null];
+  /** Bottom 1 fuel slot (wood; 1 wood burns 60 seconds) */
+  fuel: ItemStack | null;
+  /** Right 4 output slots (cooked_rice / steamed_bun / boiled_water) */
+  outputs: [ItemStack | null, ItemStack | null, ItemStack | null, ItemStack | null];
+  /** Remaining burn time (seconds) from the currently burning piece of wood */
+  burnRemainingSec: number;
+  /** Independent cooking progress (0..20s per item = 3 items/min per slot!) */
+  cookProgressSec: [number, number, number];
 }
 
 export interface SafeHouseBed {
@@ -327,6 +349,7 @@ export interface Game2Config {
     livingLootPct: number;
     bedroomGearPct: number;
     bedroomHammerPct: number;
+    extraFoodWaterRoomPct: number;
   };
   food: {
     riceDropPct: number;
@@ -368,8 +391,8 @@ export interface Game2LiveCheat {
 }
 
 export interface MainQuestProgress {
-  questId: 'reinforce_gate';
-  stageIndex: number; // 0..5 = active stage; 6 = all completed
+  questId: 'reinforce_gate' | 'boil_water';
+  stageIndex: number;
   completed: boolean;
 }
 
@@ -390,8 +413,10 @@ export interface Game2State {
   safeHouse: SafeHouseState;
   houses: VillageHouse[];
   workbenches: PlacedWorkbench[];
+  campfires: PlacedCampfire[];
   remotePlayers: RemotePlayerState[];
   mainQuest: MainQuestProgress;
+  boilWaterQuest: MainQuestProgress;
   lastHouseLootDay: number;
   obstacles: WorldObstacle[];
   zombies: ZombieEntity[];

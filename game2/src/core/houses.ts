@@ -284,14 +284,13 @@ export function buildVillageHouse(
 }
 
 /**
- * Daily loot refresh across all multi-room ruined houses:
+ * Daily loot refresh across all multi-room ruined houses (SINGLE roll per room, NO balcony drops!):
  * - Clears all uncollected house-spawned items from the previous day!
- * - Each valid room rolls independently at 10% total chance:
- *   - Kitchen (10%): food or water (`rice`, `flour`, `water_bottle`).
- *   - Living Room / Second Living (10%): everyday supplies (`rice`, `flour`, `water_bottle`, `wood`, `stone`).
- *   - Master Bedroom & Secondary Bedrooms (strict 10% total = 1% `wood_hammer` + 9% gear/tools:
- *     `white_armor`, `white_knife`, `wood_axe`, `wood_pickaxe`, full durability).
- *   - Bathrooms, Study, Balcony: 0% (no drops for now).
+ * - Balcony: 0% (excluded).
+ * - Kitchen (30% total = 10% base + 20% extra food/water): `rice` / `flour` / `water_bottle`.
+ * - Living Room / Second Living (30% total = 10% base supplies + 20% extra food/water).
+ * - Master Bedroom & Secondary Bedrooms (30% total = 1% `wood_hammer` + 9% gear/tools + 20% extra food/water).
+ * - Bathrooms & Study (20% total = 0% base + 20% extra food/water).
  */
 export function refreshDailyHouseLoot(state: Game2State): number {
   const cfg = getGame2Config();
@@ -300,37 +299,48 @@ export function refreshDailyHouseLoot(state: Game2State): number {
 
   const kitchenPct = Math.max(0, Math.min(100, cfg.material.kitchenLootPct ?? 10));
   const livingPct = Math.max(0, Math.min(100, cfg.material.livingLootPct ?? 10));
-  const bedroomTotalPct = Math.max(0, Math.min(100, cfg.material.bedroomGearPct ?? 10));
-  const bedroomHammerPct = Math.max(0, Math.min(bedroomTotalPct, cfg.material.bedroomHammerPct ?? 1));
+  const bedroomBasePct = Math.max(0, Math.min(100, cfg.material.bedroomGearPct ?? 10));
+  const bedroomHammerPct = Math.max(0, Math.min(bedroomBasePct, cfg.material.bedroomHammerPct ?? 1));
+  const extraFoodWaterPct = Math.max(0, Math.min(100, cfg.material.extraFoodWaterRoomPct ?? 20));
+
+  const foodWaterPool: ItemId[] = ['rice', 'flour', 'water_bottle'];
+  const pickFoodWater = (): ItemId => foodWaterPool[Math.floor(Math.random() * foodWaterPool.length)];
 
   let spawned = 0;
 
   for (const house of state.houses) {
     for (const room of house.rooms) {
+      if (room.kind === 'balcony') continue; // Balcony excluded!
+
       let itemId: ItemId | null = null;
+      const roll = Math.random() * 100;
 
       if (room.kind === 'kitchen') {
-        if (Math.random() * 100 < kitchenPct) {
-          const pool: ItemId[] = ['rice', 'flour', 'water_bottle'];
-          itemId = pool[Math.floor(Math.random() * pool.length)];
+        if (roll < Math.min(100, kitchenPct + extraFoodWaterPct)) {
+          itemId = pickFoodWater();
         }
       } else if (room.kind === 'living') {
-        if (Math.random() * 100 < livingPct) {
+        if (roll < livingPct) {
           const pool: ItemId[] = ['rice', 'flour', 'water_bottle', 'wood', 'stone'];
           itemId = pool[Math.floor(Math.random() * pool.length)];
+        } else if (roll < Math.min(100, livingPct + extraFoodWaterPct)) {
+          itemId = pickFoodWater();
         }
       } else if (room.kind === 'master_bedroom' || room.kind === 'bedroom') {
-        const roll = Math.random() * 100;
-        if (roll < bedroomTotalPct) {
-          if (roll < bedroomHammerPct) {
-            itemId = 'wood_hammer';
-          } else {
-            const gearPool: ItemId[] = ['white_armor', 'white_knife', 'wood_axe', 'wood_pickaxe'];
-            itemId = gearPool[Math.floor(Math.random() * gearPool.length)];
-          }
+        if (roll < bedroomHammerPct) {
+          itemId = 'wood_hammer';
+        } else if (roll < bedroomBasePct) {
+          const gearPool: ItemId[] = ['white_armor', 'white_knife', 'wood_axe', 'wood_pickaxe'];
+          itemId = gearPool[Math.floor(Math.random() * gearPool.length)];
+        } else if (roll < Math.min(100, bedroomBasePct + extraFoodWaterPct)) {
+          itemId = pickFoodWater();
+        }
+      } else {
+        // public_bathroom, ensuite_bathroom, study -> 20% extra food/water!
+        if (roll < extraFoodWaterPct) {
+          itemId = pickFoodWater();
         }
       }
-      // public_bathroom, ensuite_bathroom, study, balcony -> no drops!
 
       if (itemId) {
         const pad = 26;
